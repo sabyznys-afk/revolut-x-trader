@@ -113,6 +113,10 @@ class TradingDecisionEngine:
         if self.config.strategy.require_technical_confirmation and not ta.technical_confirmed:
             return None
 
+        # RULE: Refuse to propose when strategy signals conflict without explicit resolution
+        if ta.conflicts or ta.strategy_mode == "NO_TRADE_CONFLICT":
+            return None
+
         if ta.trend == "NEUTRAL":
             return None
 

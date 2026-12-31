@@ -38,7 +38,7 @@ def rsi(values: list[float], period: int = 14) -> Optional[float]:
         avg_gain = (avg_gain * (period - 1) + float(gains[i])) / period
         avg_loss = (avg_loss * (period - 1) + float(losses[i])) / period
     if avg_loss == 0:
-        return 100.0
+        return 50.0 if avg_gain == 0 else 100.0
     rs = avg_gain / avg_loss
     return float(100.0 - (100.0 / (1.0 + rs)))
 
@@ -116,6 +116,14 @@ def analyze_technicals(
     rsi_oversold: float = 35.0,
     rsi_overbought: float = 68.0,
 ) -> TechnicalAnalysis:
+    """Separates trend-following, momentum confirmation, and mean-reversion with explicit conflict detection.
+
+    Rules:
+    - RSI oversold does NOT add bullish score inside a strong downward trend (flags conflict instead).
+    - RSI overbought does NOT flip bearish inside a strong upward trend (flags conflict instead).
+    - Contradictory MACD vs EMA stack, neutral market with unusual volume spike, and
+      opposing order-book imbalance are flagged explicitly in `conflicts`.
+    """
     closes = [c.close for c in candles]
     volumes = [c.volume for c in candles]
     current_price = snapshot.last_price if snapshot and snapshot.last_price > 0 else (closes[-1] if closes else 0.0)
@@ -146,53 +154,81 @@ def analyze_technicals(
     if snapshot and snapshot.bid_depth_pct is not None and snapshot.ask_depth_pct is not None:
         ob_imbalance = round((snapshot.bid_depth_pct - snapshot.ask_depth_pct) / 100.0, 3)
 
-    score = 0.0
     notes: list[str] = []
+    conflicts: list[str] = []
 
+    # 1. Trend-following score (EMA stack with 0.05% flat-market deadband)
+    trend_score = 0.0
     if e20 and e50:
-        if e20 > e50:
-            score += 0.30
+        rel_20_50 = (e20 - e50) / max(1e-9, e50)
+        if rel_20_50 > 0.0005:
+            trend_score += 0.35
             notes.append("EMA20 above EMA50 (short-term uptrend)")
-        else:
-            score -= 0.30
+        elif rel_20_50 < -0.0005:
+            trend_score -= 0.35
             notes.append("EMA20 below EMA50 (short-term downtrend)")
 
     if e50 and e200:
-        if e50 > e200:
-            score += 0.25
+        rel_50_200 = (e50 - e200) / max(1e-9, e200)
+        if rel_50_200 > 0.0005:
+            trend_score += 0.30
             notes.append("EMA50 above EMA200 (macro uptrend)")
-        else:
-            score -= 0.25
+        elif rel_50_200 < -0.0005:
+            trend_score -= 0.30
             notes.append("EMA50 below EMA200 (macro downtrend)")
 
+    trend_score = round(max(-1.0, min(1.0, trend_score)), 3)
+
+    # 2. Momentum confirmation (MACD + ROC-10)
+    momentum_score = 0.0
     if m_hist is not None:
         if m_hist > 0:
-            score += 0.20
+            momentum_score += 0.25
             notes.append("MACD histogram positive")
         elif m_hist < 0:
-            score -= 0.20
+            momentum_score -= 0.25
             notes.append("MACD histogram negative")
 
-    if r14 is not None:
-        if r14 <= rsi_oversold:
-            score += 0.20
-            notes.append(f"RSI oversold ({r14:.1f})")
-        elif r14 >= rsi_overbought:
-            score -= 0.20
-            notes.append(f"RSI overbought ({r14:.1f})")
-        elif 48 <= r14 <= 64:
-            score += 0.05
-            notes.append(f"RSI healthy bullish zone ({r14:.1f})")
-
-    if ob_imbalance is not None and abs(ob_imbalance) >= 0.08:
-        score += 0.10 if ob_imbalance > 0 else -0.10
-        notes.append(f"Order-book imbalance {ob_imbalance:+.2f}")
-
     if roc_10 is not None and abs(roc_10) >= 1.0:
-        score += 0.10 if roc_10 > 0 else -0.10
+        momentum_score += 0.15 if roc_10 > 0 else -0.15
         notes.append(f"10-bar momentum {roc_10:+.2f}%")
 
-    score = max(-1.0, min(1.0, round(score, 3)))
+    momentum_score = round(max(-1.0, min(1.0, momentum_score)), 3)
+
+    # 3. Mean-reversion state (tracked separately; NEVER blindly overrides strong trend)
+    mean_rev_state = "NEUTRAL"
+    if r14 is not None:
+        if r14 <= rsi_oversold:
+            mean_rev_state = "OVERSOLD"
+            notes.append(f"RSI oversold ({r14:.1f})")
+        elif r14 >= rsi_overbought:
+            mean_rev_state = "OVERBOUGHT"
+            notes.append(f"RSI overbought ({r14:.1f})")
+        else:
+            notes.append(f"RSI neutral ({r14:.1f})")
+
+    # 4. Explicit conflict detection
+    if trend_score <= -0.35 and mean_rev_state == "OVERSOLD":
+        conflicts.append("RSI_OVERSOLD_IN_STRONG_DOWNTREND")
+    if trend_score >= 0.35 and mean_rev_state == "OVERBOUGHT":
+        conflicts.append("RSI_OVERBOUGHT_IN_STRONG_UPTREND")
+    if (trend_score <= -0.35 and m_hist is not None and m_hist > 0) or (
+        trend_score >= 0.35 and m_hist is not None and m_hist < 0
+    ):
+        conflicts.append("MACD_EMA_CONFLICT")
+    if abs(trend_score) < 0.25 and vol_ratio is not None and vol_ratio >= 2.0:
+        conflicts.append("NEUTRAL_UNUSUAL_VOLUME")
+    if ob_imbalance is not None and abs(ob_imbalance) >= 0.15:
+        if (trend_score >= 0.25 and ob_imbalance < 0) or (trend_score <= -0.25 and ob_imbalance > 0):
+            conflicts.append("ORDER_BOOK_IMBALANCE_CONFLICT")
+
+    # 5. Combine score & classify strategy mode cleanly
+    raw_score = trend_score + momentum_score
+    if ob_imbalance is not None and abs(ob_imbalance) >= 0.08 and "ORDER_BOOK_IMBALANCE_CONFLICT" not in conflicts:
+        raw_score += 0.10 if ob_imbalance > 0 else -0.10
+        notes.append(f"Order-book imbalance {ob_imbalance:+.2f}")
+
+    score = max(-1.0, min(1.0, round(raw_score, 3)))
     if score >= 0.25:
         trend = "BULLISH"
     elif score <= -0.25:
@@ -200,7 +236,18 @@ def analyze_technicals(
     else:
         trend = "NEUTRAL"
 
-    confirmed = len(candles) >= 30 and abs(score) >= 0.35 and (m_hist is not None) and (r14 is not None)
+    if conflicts:
+        strategy_mode = "NO_TRADE_CONFLICT"
+        confirmed = False
+    elif abs(trend_score) >= 0.35 and abs(score) >= 0.45 and (m_hist is not None) and (r14 is not None) and len(candles) >= 30:
+        strategy_mode = "TREND_FOLLOWING"
+        confirmed = True
+    elif abs(trend_score) < 0.25 and mean_rev_state in ("OVERSOLD", "OVERBOUGHT") and len(candles) >= 30:
+        strategy_mode = "MEAN_REVERSION"
+        confirmed = False
+    else:
+        strategy_mode = "TREND_FOLLOWING"
+        confirmed = False
 
     return TechnicalAnalysis(
         pair=pair.upper(),
@@ -223,6 +270,11 @@ def analyze_technicals(
         spread_pct=spread_pct,
         order_book_imbalance=ob_imbalance,
         trend=trend,  # type: ignore[arg-type]
+        strategy_mode=strategy_mode,  # type: ignore[arg-type]
+        trend_score=trend_score,
+        momentum_score=momentum_score,
+        mean_reversion_state=mean_rev_state,  # type: ignore[arg-type]
+        conflicts=conflicts,
         technical_score=score,
         technical_confirmed=confirmed,
         confirmation_notes=notes,

@@ -4,9 +4,11 @@ An autonomous cryptocurrency research, signal-generation, and browser-execution 
 
 ## Key Design Guarantees
 
-- **Native browser execution only:** Compiles batched Playwright-locator scripts (`revolut_x_trader/browser/scripts.py`) compatible with Antigravity's `webview_browser` (no `page.evaluate`, no `window`/`document`, no fixed screen coordinates).
-- **Credit minimization:** Local Python scripts handle polling, RSS/Atom deduplication, technical indicators (`EMA`, `RSI`, `MACD`, `ATR`, S&R, correlations), risk checks, and SQLite persistence. Optional local **Ollama** models (`qwen2.5:1.5b` triage, `gemma4:12b` deep analysis) handle verified high-impact events without consuming cloud credits.
-- **No unverified / headline-only trades:** Official sources (Fed, ECB, SEC, CFTC) auto-confirm; wires/crypto news require corroboration across independent sources. Technical confirmation is strictly mandatory before proposing any trade.
+- **Native browser execution only:** Compiles batched Playwright-locator scripts (`revolut_x_trader/browser/scripts.py`) compatible with Antigravity's `webview_browser` (no `page.evaluate`, no `window`/`document`, no fixed screen coordinates), including Limit price disambiguation, concatenated order-book parsing, and mid-session expiry detection.
+- **Full order lifecycle & reconciliation:** Persistent SQLite state machine (`PROPOSED -> RISK_APPROVED -> PREVIEW_PENDING -> PREVIEW_VALIDATED -> SUBMISSION_PENDING -> SUBMITTED -> OPEN/PARTIALLY_FILLED/FILLED/REJECTED/TIMEOUT_UNRECONCILED -> RECONCILED`), authoritative Revolut X `PortfolioReconciler` (suspends LIVE & preserves previous snapshots on missing/expired/drifted data), and distributed cycle locking.
+- **Long-only spot risk & realistic simulation:** Enforces unreserved base inventory on spot SELLs, atomic unique `idempotency_key` reservation, UTC daily PnL+fees loss limits, partial fills, resting limit orders, cancellation, and configurable slippage.
+- **Resilient news & Ollama intelligence:** HTTP `429` `Retry-After` + exponential backoff/jitter + cooldown + fallback URLs, independent wire-origin deduplication, ATR-relative market reaction evaluation, Ollama TTL availability recovery + persistent AI cache.
+- **Conflict-aware signals & walk-forward backtesting:** Separates trend-following, momentum, and mean-reversion with explicit conflict flags; `WalkForwardBacktester` gates strategy promotions out-of-sample with fees, spread, slippage, Sharpe, Sortino, profit factor, and drawdown.
 - **Fail-closed safety locks:**
   - Defaults to `RESEARCH` mode.
   - `LIVE` mode is **disabled** until you explicitly set `live_trading.enabled: true`, `user_acknowledged_risks: true`, and all four `live_risk_limits` (`max_trade_amount_usd`, `max_daily_loss_usd`, `max_total_exposure_usd`, `max_open_positions`) in `config/trading_config.yaml`.

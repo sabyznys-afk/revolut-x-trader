@@ -1,7 +1,14 @@
 import re
 from typing import Any, Optional
 
-from revolut_x_trader.models import MarketSnapshot, OrderBookLevel, OrderPreview, utc_now_iso
+from revolut_x_trader.models import (
+    AssetBalance,
+    ExchangeOrderRow,
+    MarketSnapshot,
+    OrderBookLevel,
+    OrderPreview,
+    utc_now_iso,
+)
 
 _SUFFIX_MULTIPLIERS = {
     "K": 1e3,
@@ -16,7 +23,6 @@ def parse_number(raw: Optional[str]) -> Optional[float]:
     s = str(raw).strip()
     if not s:
         return None
-    # Strip currency symbols, signs handled explicitly, commas, spaces, NBSP, bullets
     s = s.replace("\u00a0", " ").replace(",", "")
     m = re.search(r"([+-]?\d+(?:\.\d+)?)\s*([KMB])?", s, re.IGNORECASE)
     if not m:
@@ -39,7 +45,7 @@ def parse_ticker_heading(h1_text: str) -> dict[str, Optional[float]]:
         "low_24h": None,
     }
 
-    def _extract_after_or_before(label: str) -> Optional[float]:
+    def _extract_value(label: str) -> Optional[float]:
         # Revolut X renders "$49,083.80 Last price $49,092.15 Index price" (value BEFORE label)
         m_before = re.search(rf"([+-]?\$?\d[\d,]*(?:\.\d+)?%?)\s*{re.escape(label)}", text, re.IGNORECASE)
         if m_before:
@@ -49,13 +55,12 @@ def parse_ticker_heading(h1_text: str) -> dict[str, Optional[float]]:
             return parse_number(m_after.group(1))
         return None
 
-    result["last_price"] = _extract_after_or_before("Last price")
-    result["index_price"] = _extract_after_or_before("Index price")
-    result["change_24h_pct"] = _extract_after_or_before("24h change")
-    result["high_24h"] = _extract_after_or_before("24h high")
-    result["low_24h"] = _extract_after_or_before("24h low")
+    result["last_price"] = _extract_value("Last price")
+    result["index_price"] = _extract_value("Index price")
+    result["change_24h_pct"] = _extract_value("24h change")
+    result["high_24h"] = _extract_value("24h high")
+    result["low_24h"] = _extract_value("24h low")
 
-    # Handle explicit negative arrow/minus before percentage if present
     neg_match = re.search(r"([▼\-]\s*\d+(?:\.\d+)?%)\s*24h change", text, re.IGNORECASE)
     if neg_match and result["change_24h_pct"] is not None:
         result["change_24h_pct"] = -abs(result["change_24h_pct"])
@@ -96,11 +101,223 @@ def parse_order_book_rows(rows: list[str]) -> list[OrderBookLevel]:
     return levels
 
 
+def _split_concatenated_ob_line(line: str, price_decimals: int) -> Optional[OrderBookLevel]:
+    """Parse space-less Revolut X order book lines like:
+    '49,184.955.00K5.00K', '1,581.625.00K5.00K', '59.30015.00K15.00K', '0.7364999.65999.65'.
+    """
+    cleaned = (line or "").replace("\u00a0", "").strip()
+    if not cleaned or not cleaned[0].isdigit():
+        return None
+    # First try space-delimited tokens if present
+    if " " in cleaned or "\t" in cleaned:
+        parsed = parse_order_book_rows([cleaned])
+        return parsed[0] if parsed else None
+
+    if price_decimals > 0:
+        m = re.match(rf"^(\d{{1,3}}(?:,\d{{3}})*\.\d{{{price_decimals}}}|\d+\.\d{{{price_decimals}}})(.*)$", cleaned)
+    else:
+        m = re.match(r"^(\d[\d,]*\.\d{2})(.*)$", cleaned)
+    if not m:
+        return None
+    price = parse_number(m.group(1))
+    if price is None or price <= 0:
+        return None
+    rest = m.group(2)
+    rest_tokens = re.findall(r"\d+(?:\.\d{1,2})?[KMB]?", rest)
+    val = parse_number(rest_tokens[0]) if len(rest_tokens) >= 1 else None
+    total = parse_number(rest_tokens[1]) if len(rest_tokens) >= 2 else None
+    return OrderBookLevel(price=price, value_quote=val, sum_quote=total)
+
+
+def parse_concatenated_order_book(
+    order_book_text: str,
+    reference_price: Optional[float] = None,
+) -> tuple[list[OrderBookLevel], list[OrderBookLevel], Optional[float], Optional[float]]:
+    """Parse Revolut X order book text into (asks, bids, mid_price, spread_pct).
+
+    Handles both spaced rows and concatenated PriceValueSum rows by inferring exact
+    decimal precision from the spread line (e.g. '49,181.40 (0.01% spread)' -> 2 decimals,
+    '59.290 (0.03% spread)' -> 3 decimals, '0.7366 (0.04% spread)' -> 4 decimals).
+    """
+    if not order_book_text:
+        return [], [], None, None
+
+    lines = [ln.strip() for ln in str(order_book_text).splitlines() if ln.strip()]
+    spread_idx = -1
+    mid_price: Optional[float] = None
+    spread_pct: Optional[float] = None
+    price_decimals = 2
+
+    for i, ln in enumerate(lines):
+        if "spread" in ln.lower():
+            m = re.search(r"(\d[\d,]*(?:\.(\d+))?)\s*\((\d+(?:\.\d+)?)\s*%\s*spread\)", ln, re.IGNORECASE)
+            if m:
+                spread_idx = i
+                mid_price = parse_number(m.group(1))
+                spread_pct = float(m.group(3))
+                price_decimals = len(m.group(2) or "")
+                break
+
+    # Fallback precision inference from reference price if spread line was missing
+    if spread_idx < 0 and reference_price is not None:
+        if reference_price < 2:
+            price_decimals = 4
+        elif reference_price < 200:
+            price_decimals = 3
+        else:
+            price_decimals = 2
+
+    asks: list[OrderBookLevel] = []
+    bids: list[OrderBookLevel] = []
+    pivot = mid_price or reference_price
+
+    for i, ln in enumerate(lines):
+        if i == spread_idx:
+            continue
+        low = ln.lower()
+        if low.startswith("price") or low.startswith("bid ") or low.startswith("ask "):
+            continue
+        lvl = _split_concatenated_ob_line(ln, price_decimals)
+        if lvl is None:
+            continue
+        # Guard against malformed extreme outlier rows (> 25% from mid)
+        if pivot and pivot > 0 and abs(lvl.price - pivot) / pivot > 0.25:
+            continue
+        if spread_idx >= 0:
+            if i < spread_idx:
+                asks.append(lvl)
+            else:
+                bids.append(lvl)
+        elif pivot:
+            if lvl.price >= pivot:
+                asks.append(lvl)
+            else:
+                bids.append(lvl)
+
+    asks.sort(key=lambda x: x.price)
+    bids.sort(key=lambda x: x.price, reverse=True)
+    return asks, bids, mid_price, spread_pct
+
+
 def parse_available_balance(text: str) -> Optional[float]:
     """Parse e.g. 'Available · $0' or 'Available $1,250.40' -> float."""
     if not text:
         return None
     return parse_number(text)
+
+
+def parse_balances_rows(rows: list[str]) -> list[AssetBalance]:
+    """Parse structured authenticated balance rows (e.g. 'BTC  0.0250  0.0050  $1,230.00')."""
+    balances: list[AssetBalance] = []
+    seen: set[str] = set()
+    for raw in rows:
+        text = (raw or "").replace("\u00a0", " ").strip()
+        if not text:
+            continue
+        m_asset = re.search(r"\b(USD|EUR|GBP|USDC|USDT|BTC|ETH|SOL|XRP|ADA|DOT|AVAX|LINK|LTC)\b", text.upper())
+        if not m_asset:
+            continue
+        asset = m_asset.group(1)
+        if asset in seen:
+            continue
+        # Extract non-currency numeric quantities vs $-prefixed USD valuation
+        usd_match = re.findall(r"\$\s*([\d,]+(?:\.\d+)?[KMB]?)", text)
+        usd_val = parse_number(usd_match[-1]) if usd_match else None
+        text_no_usd = re.sub(r"\$\s*[\d,]+(?:\.\d+)?[KMB]?", " ", text)
+        qty_tokens = re.findall(r"\b\d[\d,]*(?:\.\d+)?\b", text_no_usd)
+        if not qty_tokens:
+            if usd_val is not None and asset in ("USD", "USDC", "USDT"):
+                balances.append(AssetBalance(asset=asset, available=usd_val, reserved=0.0, total=usd_val, usd_value=usd_val))
+                seen.add(asset)
+            continue
+        nums = [parse_number(t) or 0.0 for t in qty_tokens]
+        available = nums[0]
+        reserved = nums[1] if len(nums) >= 2 and nums[1] <= max(available, nums[-1]) else 0.0
+        total = max(available + reserved, nums[-1] if len(nums) >= 3 else available + reserved)
+        balances.append(
+            AssetBalance(
+                asset=asset,
+                available=round(available, 8),
+                reserved=round(reserved, 8),
+                total=round(total, 8),
+                usd_value=usd_val if usd_val is not None else (total if asset == "USD" else None),
+            )
+        )
+        seen.add(asset)
+    return balances
+
+
+def parse_exchange_order_rows(rows: list[str], default_source: str = "history") -> list[ExchangeOrderRow]:
+    """Parse Revolut X Open orders / Order history row text into structured ExchangeOrderRow items."""
+    parsed: list[ExchangeOrderRow] = []
+    for raw in rows:
+        text = (raw or "").replace("\u00a0", " ").strip()
+        if not text:
+            continue
+        # Split multi-line combined blobs only when multiple order pairs appear on separate lines
+        lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+        candidates = lines if len(lines) > 1 and any(re.search(r"[A-Z]{2,5}-[A-Z]{3,4}", ln) for ln in lines) else [text]
+
+        for line in candidates:
+            low = line.lower()
+            pair_m = re.search(r"\b([A-Z]{2,6}-[A-Z]{3,5})\b", line.upper())
+            side_m = re.search(r"\b(BUY|SELL)\b", line.upper())
+            if not pair_m and not side_m:
+                continue
+
+            if "partially" in low or "partial" in low:
+                status = "PARTIALLY_FILLED"
+            elif "filled" in low or "executed" in low or "completed" in low:
+                status = "FILLED"
+            elif "reject" in low or "failed" in low:
+                status = "REJECTED"
+            elif "cancel" in low:
+                status = "CANCELLED"
+            elif "open" in low or "pending" in low or "active" in low or default_source == "open":
+                status = "OPEN"
+            else:
+                status = "UNKNOWN"
+
+            ref_m = re.search(r"\b(RX[-_]?[A-Z0-9]{4,}|ORD[-_]?[A-Z0-9]{4,}|#[A-Z0-9]{6,})\b", line, re.IGNORECASE)
+            type_m = re.search(r"\b(LIMIT|MARKET|STOP|TWAP)\b", line.upper())
+            fee_m = re.search(r"(?:fee|fees)[:\s]*\$?\s*(\d[\d,]*(?:\.\d+)?)", line, re.IGNORECASE)
+            # Support "filled/requested" pattern e.g. "0.005/0.01"
+            frac_m = re.search(r"(\d[\d,]*(?:\.\d+)?)\s*/\s*(\d[\d,]*(?:\.\d+)?)", line)
+            filled_qty = 0.0
+            req_qty: Optional[float] = None
+            if frac_m:
+                filled_qty = parse_number(frac_m.group(1)) or 0.0
+                req_qty = parse_number(frac_m.group(2))
+            else:
+                qty_m = re.search(r"(\d[\d,]*(?:\.\d+)?)\s*(?:BTC|ETH|SOL|XRP|ADA|DOT)\b", line, re.IGNORECASE)
+                if qty_m:
+                    q = parse_number(qty_m.group(1))
+                    if status == "FILLED":
+                        filled_qty = q or 0.0
+                    req_qty = q
+
+            price_m = re.search(r"(?:@|price[:\s]*)\$?\s*(\d[\d,]*(?:\.\d+)?)", line, re.IGNORECASE)
+            dollar_m = re.search(r"\$\s*(\d[\d,]*(?:\.\d+)?)", line)
+            price = parse_number(price_m.group(1)) if price_m else (parse_number(dollar_m.group(1)) if dollar_m else None)
+            remaining = max(0.0, (req_qty - filled_qty)) if req_qty is not None else None
+
+            parsed.append(
+                ExchangeOrderRow(
+                    order_ref=ref_m.group(1).lstrip("#") if ref_m else None,
+                    pair=pair_m.group(1) if pair_m else None,
+                    side=side_m.group(1) if side_m else None,  # type: ignore[arg-type]
+                    order_type=type_m.group(1).lower() if type_m else None,
+                    price=price,
+                    requested_qty=req_qty,
+                    filled_qty=filled_qty,
+                    remaining_qty=round(remaining, 8) if remaining is not None else None,
+                    avg_fill_price=price if filled_qty > 0 else None,
+                    fee_quote=parse_number(fee_m.group(1)) if fee_m else 0.0,
+                    status=status,  # type: ignore[arg-type]
+                    raw_text=line[:300],
+                )
+            )
+    return parsed
 
 
 def parse_order_preview(raw: dict[str, Any], pair: str, side: str, order_type: str) -> OrderPreview:
@@ -109,6 +326,7 @@ def parse_order_preview(raw: dict[str, Any], pair: str, side: str, order_type: s
     amount_text = str(raw.get("amount_text", ""))
     fee_text = str(raw.get("fee_text", ""))
     avail_text = str(raw.get("available_text", ""))
+    avail_base_text = str(raw.get("available_base_text", ""))
 
     return OrderPreview(
         pair=pair.upper(),
@@ -119,7 +337,11 @@ def parse_order_preview(raw: dict[str, Any], pair: str, side: str, order_type: s
         displayed_total_quote=parse_number(amount_text) or 0.0,
         estimated_fee_quote=parse_number(fee_text) or 0.0,
         available_balance_quote=parse_available_balance(avail_text),
+        available_balance_base=parse_available_balance(avail_base_text) if avail_base_text else None,
+        execution_mode=str(raw.get("execution_text") or "") or None,
+        time_in_force=str(raw.get("time_in_force_text") or "") or None,
         authenticated=bool(raw.get("authenticated", False)),
+        session_expired=bool(raw.get("session_expired", False)),
         submit_button_label=raw.get("submit_button_label"),
         error_banner=raw.get("error_banner") or None,
         captured_at=raw.get("captured_at") or utc_now_iso(),
@@ -141,17 +363,26 @@ def parse_snapshot_payload(raw: dict[str, Any], ui_drift_detected: bool = False)
     asks = parse_order_book_rows(list(raw.get("ask_rows") or []))
     bids = parse_order_book_rows(list(raw.get("bid_rows") or []))
 
-    # Fallback: parse combined order_book_text if separate ask/bid arrays not provided
     mid_spread_price, spread_pct = parse_spread_text(str(raw.get("spread_text", "")))
-    if not asks and not bids and raw.get("order_book_text"):
-        ob_text = str(raw["order_book_text"])
-        if mid_spread_price is None or spread_pct is None:
-            m = re.search(r"(\d[\d,]*(?:\.\d+)?)\s*\((\d+(?:\.\d+)?)%\s*spread\)", ob_text, re.IGNORECASE)
-            if m:
-                mid_spread_price = parse_number(m.group(1))
-                spread_pct = float(m.group(2))
+
+    # Parse concatenated live Revolut X order book text when explicit arrays absent
+    if (not asks or not bids) and raw.get("order_book_text"):
+        ob_asks, ob_bids, ob_mid, ob_spread = parse_concatenated_order_book(
+            str(raw["order_book_text"]),
+            reference_price=last_price or mid_spread_price or index_price,
+        )
+        if not asks and ob_asks:
+            asks = ob_asks
+        if not bids and ob_bids:
+            bids = ob_bids
+        if mid_spread_price is None:
+            mid_spread_price = ob_mid
+        if spread_pct is None:
+            spread_pct = ob_spread
 
     bid_depth_pct, ask_depth_pct = parse_depth_bar(str(raw.get("depth_text", "")))
+    if bid_depth_pct is not None and ask_depth_pct is None:
+        ask_depth_pct = round(max(0.0, 100.0 - bid_depth_pct), 2)
 
     best_ask = min((a.price for a in asks), default=None)
     best_bid = max((b.price for b in bids), default=None)

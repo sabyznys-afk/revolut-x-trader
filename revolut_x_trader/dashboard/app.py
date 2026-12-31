@@ -1,4 +1,5 @@
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
@@ -38,7 +39,7 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
     templates_dir = Path(__file__).resolve().parent / "templates"
     templates = Jinja2Templates(directory=str(templates_dir))
 
-    app = FastAPI(title="Revolut X Autonomous Browser Trader", version="1.0.0")
+    app = FastAPI(title="Revolut X Autonomous Browser Trader", version="2.0.0")
     app.state.config = cfg
     app.state.db = db
     app.state.risk = risk
@@ -52,6 +53,14 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
             drift_details = json.loads(drift_raw)
         except Exception:
             drift_details = {}
+        orders = db.list_orders(limit=200)
+        pending_orders = [o for o in orders if o.status in ("PREPARED", "SUBMITTED", "OPEN", "PARTIALLY_FILLED")]
+        filled_orders = [o for o in orders if o.status == "FILLED"]
+        failed_orders = [o for o in orders if o.status in ("REJECTED", "BLOCKED")]
+        unreconciled_orders = [o for o in orders if o.lifecycle_state == "TIMEOUT_UNRECONCILED"]
+        utc_today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        rec = db.get_latest_reconciliation_report()
+
         return {
             "active_mode": active_mode,
             "configured_default_mode": cfg.mode,
@@ -59,19 +68,38 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
             "emergency_stop_reason": stop_reason,
             "live_can_activate": cfg.can_enable_live_mode(),
             "live_activation_blockers": cfg.live_activation_blockers(),
+            "live_suspended": db.get_state("live_suspended", "false") == "true",
+            "live_suspended_reason": db.get_state("live_suspended_reason", ""),
             "allow_withdrawals": False,
             "browser_authenticated": db.get_state("browser_authenticated", "false") == "true",
+            "browser_session_expired": db.get_state("browser_session_expired", "false") == "true",
             "browser_last_seen": db.get_state("browser_last_seen", ""),
             "browser_last_url": db.get_state("browser_last_url", ""),
             "ui_drift_detected": db.get_state("ui_drift_detected", "false") == "true",
             "ui_drift_details": drift_details,
+            "reconciliation_status": db.get_state("reconciliation_status", "NEVER_SYNCED"),
+            "reconciliation_last_at": db.get_state("reconciliation_last_at", ""),
+            "latest_reconciliation": rec.model_dump() if rec else None,
             "last_cycle_at": db.get_state("last_cycle_at", ""),
             "ai_provider": cfg.ai.provider,
             "ai_triage_model": cfg.ai.triage_model,
             "ai_reasoning_model": cfg.ai.reasoning_model,
+            "ollama_status": db.get_state("ollama_status", "UNKNOWN"),
             "ai_calls_local": int(db.get_state("ai_calls_local", "0") or 0),
             "ai_calls_skipped_cache": int(db.get_state("ai_calls_skipped_cache", "0") or 0),
             "pending_browser_jobs": len([j for j in db.list_browser_jobs(50) if j.status == "PENDING"]),
+            "order_counts": {
+                "pending": len(pending_orders),
+                "filled": len(filled_orders),
+                "failed": len(failed_orders),
+                "unreconciled": len(unreconciled_orders),
+            },
+            "reserved_buy_quote_paper": round(db.get_reserved_quote_for_buy("PAPER"), 2),
+            "reserved_buy_quote_live": round(db.get_reserved_quote_for_buy("LIVE"), 2),
+            "daily_pnl_utc_paper": round(db.get_realized_pnl_today("PAPER", utc_today), 2),
+            "daily_pnl_utc_live": round(db.get_realized_pnl_today("LIVE", utc_today), 2),
+            "daily_fees_utc_paper": round(db.get_fees_today_utc("PAPER", utc_today), 4),
+            "daily_fees_utc_live": round(db.get_fees_today_utc("LIVE", utc_today), 4),
             "performance": evaluator.summary_stats(),
         }
 
@@ -92,6 +120,8 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
         return {
             **_system_status(),
             "recent_events": db.list_events(25),
+            "ai_analysis_history": db.list_events(20, category="ai_analysis"),
+            "news_source_health": db.list_news_source_health(),
             "browser_jobs": [j.model_dump() for j in db.list_browser_jobs(20)],
             "strategy_versions": db.list_strategy_versions(),
         }
@@ -99,7 +129,10 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
     @app.get("/api/news")
     async def api_news(limit: int = 40, confirmed_only: bool = False):
         events = db.list_news_events(limit=limit, confirmed_only=confirmed_only)
-        return {"events": [e.model_dump() for e in events]}
+        return {
+            "events": [e.model_dump() for e in events],
+            "source_health": db.list_news_source_health(),
+        }
 
     @app.get("/api/outlook")
     async def api_outlook():
@@ -118,6 +151,7 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
         mode = db.get_state("active_mode", cfg.mode)
         live_pf = db.get_latest_portfolio(mode="LIVE")
         paper_pf = db.get_latest_portfolio(mode="PAPER")
+        rec = db.get_latest_reconciliation_report()
         snapshots = {}
         for pair in cfg.allowed_pairs:
             s = db.get_latest_snapshot(pair)
@@ -127,14 +161,26 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
             "active_mode": mode,
             "live_portfolio": live_pf.model_dump() if live_pf else None,
             "paper_portfolio": paper_pf.model_dump() if paper_pf else None,
+            "latest_reconciliation": rec.model_dump() if rec else None,
             "latest_browser_snapshots": snapshots,
         }
 
     @app.get("/api/trades")
     async def api_trades(limit: int = 100):
+        orders = db.list_orders(limit=limit)
+        enriched_orders = []
+        for o in orders:
+            d = o.model_dump()
+            if o.lifecycle_state == "TIMEOUT_UNRECONCILED":
+                d["display_badge"] = "UNRECONCILED"
+            elif o.is_simulated or o.mode == "PAPER":
+                d["display_badge"] = f"SIMULATED · {o.status}"
+            else:
+                d["display_badge"] = o.status
+            enriched_orders.append(d)
         return {
             "trades": [t.model_dump() for t in db.list_trades(limit=limit)],
-            "orders": [o.model_dump() for o in db.list_orders(limit=limit)],
+            "orders": enriched_orders,
             "evaluations": [e.model_dump() for e in db.list_evaluations(limit=50)],
             "summary": evaluator.summary_stats(),
         }

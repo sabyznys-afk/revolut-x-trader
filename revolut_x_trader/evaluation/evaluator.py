@@ -1,7 +1,11 @@
+import math
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Optional
 
-from revolut_x_trader.models import EvaluationReport, TradeRecord
+import numpy as np
+
+from revolut_x_trader.market.indicators import analyze_technicals
+from revolut_x_trader.models import Candle, EvaluationReport, TradeRecord
 from revolut_x_trader.storage.db import Database
 
 
@@ -123,8 +127,163 @@ class PerformanceEvaluator:
         }
 
 
+class WalkForwardBacktester:
+    """Chronological long-only spot walk-forward evaluator with realistic fees, spread & slippage."""
+
+    def __init__(
+        self,
+        fee_bps: float = 9.0,
+        spread_bps: float = 4.0,
+        slippage_bps: float = 3.0,
+        starting_capital: float = 10000.0,
+    ):
+        self.fee_bps = fee_bps
+        self.spread_bps = spread_bps
+        self.slippage_bps = slippage_bps
+        self.starting_capital = starting_capital
+
+    def evaluate_candles(
+        self,
+        candles: list[Candle],
+        params: dict[str, Any],
+        train_ratio: float = 0.6,
+        min_candles: int = 80,
+    ) -> dict[str, Any]:
+        if len(candles) < min_candles:
+            return {
+                "passed": False,
+                "reason": f"Insufficient historical candles ({len(candles)} < {min_candles})",
+                "candle_count": len(candles),
+                "trade_count": 0,
+            }
+
+        split_idx = max(45, int(len(candles) * train_ratio))
+        if len(candles) - split_idx < 25:
+            return {
+                "passed": False,
+                "reason": "Insufficient out-of-sample test candles",
+                "candle_count": len(candles),
+                "trade_count": 0,
+            }
+
+        rsi_os = float(params.get("rsi_oversold", 35.0))
+        rsi_ob = float(params.get("rsi_overbought", 68.0))
+        sl_mult = float(params.get("stop_loss_atr_multiplier", 1.5))
+        tp_mult = float(params.get("take_profit_atr_multiplier", 2.8))
+
+        cost_rate = (self.fee_bps + self.spread_bps / 2.0 + self.slippage_bps) / 10000.0
+        cash = self.starting_capital
+        qty = 0.0
+        entry_price = 0.0
+        stop_loss = 0.0
+        take_profit = 0.0
+        entry_regime = "SIDEWAYS"
+        total_fees = 0.0
+
+        trades: list[dict[str, Any]] = []
+        equity_curve: list[float] = [cash]
+        regime_pnl: dict[str, float] = {"BULLISH": 0.0, "BEARISH": 0.0, "SIDEWAYS": 0.0}
+
+        for i in range(split_idx, len(candles)):
+            window = candles[max(0, i - 100): i + 1]
+            bar = candles[i]
+            ta = analyze_technicals(bar.pair, window, rsi_oversold=rsi_os, rsi_overbought=rsi_ob)
+            regime = "BULLISH" if ta.trend_score >= 0.35 else ("BEARISH" if ta.trend_score <= -0.35 else "SIDEWAYS")
+
+            # Manage open long position (exit on SL, TP, or bearish confirmation)
+            if qty > 0:
+                exit_raw = None
+                if bar.low <= stop_loss:
+                    exit_raw = stop_loss
+                elif bar.high >= take_profit:
+                    exit_raw = take_profit
+                elif ta.trend == "BEARISH" and not ta.conflicts:
+                    exit_raw = bar.close
+                if exit_raw is not None:
+                    exit_px = exit_raw * (1.0 - cost_rate)
+                    fee = qty * exit_raw * (self.fee_bps / 10000.0)
+                    gross = qty * exit_px
+                    pnl = (exit_px - entry_price) * qty
+                    cash += gross
+                    total_fees += fee
+                    trades.append({"pnl": pnl, "regime": entry_regime, "entry": entry_price, "exit": exit_px})
+                    regime_pnl[entry_regime] = regime_pnl.get(entry_regime, 0.0) + pnl
+                    qty = 0.0
+
+            # Enter long-only when trend-following confirmed with zero conflicts
+            elif ta.technical_confirmed and ta.trend == "BULLISH" and not ta.conflicts:
+                atr_val = ta.atr_14 if ta.atr_14 and ta.atr_14 > 0 else bar.close * 0.015
+                buy_px = bar.close * (1.0 + cost_rate)
+                spend = cash * 0.95
+                if spend > 10.0:
+                    qty = spend / buy_px
+                    fee = spend * (self.fee_bps / 10000.0)
+                    cash -= spend
+                    entry_price = buy_px
+                    stop_loss = buy_px - atr_val * sl_mult
+                    take_profit = buy_px + atr_val * tp_mult
+                    entry_regime = regime
+                    total_fees += fee
+
+            equity_curve.append(cash + qty * bar.close)
+
+        # Mark-to-market close any residual position at final bar for consistent evaluation
+        if qty > 0:
+            last_px = candles[-1].close * (1.0 - cost_rate)
+            pnl = (last_px - entry_price) * qty
+            cash += qty * last_px
+            trades.append({"pnl": pnl, "regime": entry_regime, "entry": entry_price, "exit": last_px})
+            regime_pnl[entry_regime] = regime_pnl.get(entry_regime, 0.0) + pnl
+            equity_curve[-1] = cash
+
+        eq = np.asarray(equity_curve, dtype=float)
+        rets = np.diff(eq) / np.where(eq[:-1] == 0, 1.0, eq[:-1])
+        running_max = np.maximum.accumulate(eq)
+        drawdowns = (running_max - eq) / np.where(running_max == 0, 1.0, running_max) * 100.0
+        max_dd = float(np.max(drawdowns)) if len(drawdowns) else 0.0
+
+        sharpe = 0.0
+        sortino = 0.0
+        if len(rets) >= 5 and np.std(rets) > 1e-12:
+            sharpe = float(np.mean(rets) / np.std(rets) * math.sqrt(len(rets)))
+        downside = rets[rets < 0]
+        if len(downside) >= 2 and np.std(downside) > 1e-12:
+            sortino = float(np.mean(rets) / np.std(downside) * math.sqrt(len(rets)))
+
+        wins = [t["pnl"] for t in trades if t["pnl"] > 0]
+        losses = [abs(t["pnl"]) for t in trades if t["pnl"] < 0]
+        gross_profit = sum(wins)
+        gross_loss = sum(losses)
+        profit_factor = (gross_profit / gross_loss) if gross_loss > 0 else (2.0 if gross_profit > 0 else 0.0)
+        oos_return_pct = (eq[-1] - self.starting_capital) / self.starting_capital * 100.0
+        win_rate = (len(wins) / len(trades) * 100.0) if trades else 0.0
+
+        passed = (
+            len(trades) >= 3
+            and sharpe > 0.0
+            and profit_factor >= 1.15
+            and max_dd <= 15.0
+            and oos_return_pct > 0.0
+        )
+        return {
+            "passed": passed,
+            "train_bars": split_idx,
+            "oos_bars": len(candles) - split_idx,
+            "trade_count": len(trades),
+            "win_rate_pct": round(win_rate, 2),
+            "oos_return_pct": round(float(oos_return_pct), 3),
+            "max_drawdown_pct": round(max_dd, 3),
+            "sharpe_ratio": round(sharpe, 3),
+            "sortino_ratio": round(sortino, 3),
+            "profit_factor": round(profit_factor, 3),
+            "total_fees_usd": round(total_fees, 4),
+            "regime_performance": {k: round(v, 2) for k, v in regime_pnl.items()},
+            "reason": "Passed out-of-sample walk-forward gates." if passed else "Failed walk-forward promotion gates (insufficient trades, weak Sharpe/PF, or excessive drawdown).",
+        }
+
+
 class StrategyRegistry:
-    """Versioned strategy registry: candidates MUST be tested before activation; cannot touch risk limits."""
+    """Versioned strategy registry: candidates MUST pass walk-forward evaluation; cannot touch risk limits."""
 
     FORBIDDEN_RISK_KEYS = {
         "max_trade_amount_usd",
@@ -138,6 +297,7 @@ class StrategyRegistry:
 
     def __init__(self, db: Database):
         self.db = db
+        self.backtester = WalkForwardBacktester()
 
     def register_candidate(self, version: str, params: dict[str, Any]) -> dict[str, Any]:
         illegal = self.FORBIDDEN_RISK_KEYS.intersection(params.keys())
@@ -146,25 +306,25 @@ class StrategyRegistry:
         self.db.save_strategy_version(version, params, status="CANDIDATE")
         return {"version": version, "status": "CANDIDATE", "params": params}
 
-    def test_and_promote(self, version: str, min_closed_trades: int = 0) -> dict[str, Any]:
+    def test_and_promote(
+        self,
+        version: str,
+        candles: Optional[list[Candle]] = None,
+        min_candles: int = 80,
+        pair: str = "BTC-USD",
+    ) -> dict[str, Any]:
         versions = {v["version"]: v for v in self.db.list_strategy_versions()}
         if version not in versions:
             raise KeyError(f"Unknown strategy version: {version}")
-        trades = [t for t in self.db.list_trades(limit=500) if t.status == "CLOSED"]
-        if len(trades) < min_closed_trades:
-            summary = {"passed": False, "reason": f"Need >= {min_closed_trades} closed trades for backtest gate"}
-            self.db.save_strategy_version(version, versions[version]["params"], status="CANDIDATE", test_summary=summary)
-            return summary
-        # Simple historical check: ensure win rate >= 40% or no negative expectancy when trades exist
-        pnl = sum(t.pnl_quote for t in trades)
-        passed = pnl >= 0 or len(trades) == 0
-        summary = {"passed": passed, "tested_on_trades": len(trades), "historical_pnl_usd": round(pnl, 2)}
-        status = "ACTIVE" if passed else "REJECTED"
+        params = versions[version]["params"]
+        hist = candles if candles is not None else self.db.get_candles(pair, interval_minutes=60, limit=500)
+        summary = self.backtester.evaluate_candles(hist, params, min_candles=min_candles)
+        status = "ACTIVE" if summary["passed"] else "REJECTED"
         self.db.save_strategy_version(
             version,
-            versions[version]["params"],
+            params,
             status=status,
             test_summary=summary,
-            activated_at=datetime.now(timezone.utc).isoformat() if passed else None,
+            activated_at=datetime.now(timezone.utc).isoformat() if summary["passed"] else None,
         )
         return summary

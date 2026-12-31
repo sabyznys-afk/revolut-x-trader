@@ -1,14 +1,16 @@
+import hashlib
 import json
 import logging
 import re
-from collections import defaultdict
+import time
 from datetime import datetime, timezone
 from typing import Any, Optional
 
 import httpx
 
 from revolut_x_trader.config import AppConfig
-from revolut_x_trader.models import NewsEvent, NewsItem, utc_now_iso
+from revolut_x_trader.market.indicators import atr as calc_atr
+from revolut_x_trader.models import Candle, NewsEvent, NewsItem, utc_now_iso
 from revolut_x_trader.storage.db import Database
 
 logger = logging.getLogger("revolut_x_trader.news.analyzer")
@@ -19,6 +21,7 @@ _STOPWORDS = {
     "were", "what", "when", "where", "which", "would", "could", "should", "their",
     "new", "news", "report", "reports", "reuters", "associated", "press", "bloomberg",
     "cnbc", "bbc", "financial", "times", "coindesk", "cointelegraph", "theblock",
+    "update", "corrected", "correction",
 }
 
 _ASSET_KEYWORDS: dict[str, list[str]] = {
@@ -46,8 +49,12 @@ _HIGH_IMPACT_TERMS = {
 }
 
 
+def _strip_wire_prefix(title: str) -> str:
+    return re.sub(r"^(update\s*\d*\s*[-:]?|corrected\s*[-:]?|correction\s*[-:]?)\s*", "", (title or "").strip(), flags=re.IGNORECASE)
+
+
 def _extract_tokens(text: str) -> set[str]:
-    words = re.findall(r"[a-z0-9]{3,}", (text or "").lower())
+    words = re.findall(r"[a-z0-9]{3,}", _strip_wire_prefix(text).lower())
     return {w for w in words if w not in _STOPWORDS}
 
 
@@ -57,7 +64,6 @@ def _detect_assets(text: str) -> list[str]:
     for asset, kws in _ASSET_KEYWORDS.items():
         if any(kw in low for kw in kws):
             assets.append(asset)
-    # Macro / Fed / ECB / broad crypto affects all major pairs
     macro_triggers = (
         "federal reserve", "fomc", "ecb", "inflation", "cpi", "interest rate",
         "tariff", "sanction", "crypto", "stablecoin", "sec ", "cftc", "etf",
@@ -124,8 +130,33 @@ def _parse_iso(ts: str) -> datetime:
         return datetime.now(timezone.utc)
 
 
+def count_independent_origins(cluster: list[NewsItem]) -> list[str]:
+    """Deduplicate syndicated wire reprints so 2 outlets repeating Reuters count as 1 independent origin."""
+    origins: set[str] = set()
+    lead_signatures: list[set[str]] = []
+    for item in cluster:
+        origin = (item.origin_attribution or item.source_name).lower().split("(")[0].strip()
+        if origin in ("reuters", "ap", "bloomberg", "afp", "newswire"):
+            origins.add(origin)
+            continue
+        # Detect near-identical syndicated lead copy across different publishers
+        toks = _extract_tokens(f"{item.title} {item.summary[:120]}")
+        is_syndicated_copy = False
+        for prev in lead_signatures:
+            if toks and prev:
+                j = len(toks & prev) / max(1, len(toks | prev))
+                if j >= 0.80:
+                    is_syndicated_copy = True
+                    break
+        if not is_syndicated_copy:
+            origins.add(origin)
+            if toks:
+                lead_signatures.append(toks)
+    return sorted(origins)
+
+
 def cluster_news_items(items: list[NewsItem], window_hours: int = 12) -> list[list[NewsItem]]:
-    """Cluster similar stories across independent sources using token Jaccard overlap."""
+    """Cluster similar stories across sources using normalized title token overlap."""
     sorted_items = sorted(items, key=lambda x: x.published_at, reverse=True)
     clusters: list[tuple[set[str], datetime, list[NewsItem]]] = []
 
@@ -150,47 +181,137 @@ def cluster_news_items(items: list[NewsItem], window_hours: int = 12) -> list[li
     return [c[2] for c in clusters]
 
 
-class OllamaClient:
-    """Optional zero-cloud-credit local Ollama client (qwen2.5:1.5b triage, gemma4:12b deep reasoning)."""
+def evaluate_market_reaction(
+    affected_assets: list[str],
+    published_at_iso: str,
+    candles_by_pair: Optional[dict[str, list[Candle]]],
+    recent_returns_pct: Optional[dict[str, float]],
+    atr_multiplier: float = 1.5,
+) -> tuple[bool, Optional[float], str]:
+    """ATR-relative market reaction evaluation (replaces fixed 3.5% heuristic)."""
+    if candles_by_pair:
+        pub_ts = int(_parse_iso(published_at_iso).timestamp())
+        max_atr_ratio = 0.0
+        best_note = "No elevated volatility-adjusted post-event move detected."
+        for asset in affected_assets:
+            pair = f"{asset}-USD"
+            cs = candles_by_pair.get(pair) or []
+            if len(cs) < 16:
+                continue
+            atr_val = calc_atr(cs, 14)
+            if not atr_val or atr_val <= 0:
+                continue
+            pre_cs = [c for c in cs if c.timestamp <= pub_ts]
+            post_cs = [c for c in cs if c.timestamp >= pub_ts]
+            if post_cs and pre_cs:
+                pre_ref = pre_cs[-1].close
+                post_move = abs(post_cs[-1].close - pre_ref)
+                pre_move = abs(pre_cs[-1].close - pre_cs[max(0, len(pre_cs) - 4)].close)
+                ratio = post_move / atr_val
+                if ratio > max_atr_ratio:
+                    max_atr_ratio = ratio
+                    best_note = (
+                        f"{pair} moved {ratio:.2f}x ATR after publication "
+                        f"(pre-move {pre_move / atr_val:.2f}x ATR, threshold {atr_multiplier:.2f}x)."
+                    )
+            else:
+                # Fallback to last 3-bar swing if event timestamp falls outside candle window
+                recent_move = abs(cs[-1].close - cs[-4].close)
+                ratio = recent_move / atr_val
+                if ratio > max_atr_ratio:
+                    max_atr_ratio = ratio
+                    best_note = f"{pair} recent 3-bar move is {ratio:.2f}x ATR (threshold {atr_multiplier:.2f}x)."
+        if max_atr_ratio > 0:
+            return (max_atr_ratio >= atr_multiplier, round(max_atr_ratio, 3), best_note)
 
-    def __init__(self, base_url: str, timeout_seconds: int = 25):
+    # Fallback when candle history is unavailable
+    if recent_returns_pct:
+        max_move = max(abs(recent_returns_pct.get(f"{a}-USD", 0.0)) for a in affected_assets)
+        if max_move >= 3.5:
+            return True, None, f"Affected asset moved {max_move:.2f}% recently (no candles for ATR)."
+    return False, None, "No large post-event move detected yet."
+
+
+class OllamaClient:
+    """Resilient local Ollama client with availability TTL, model inventory check & bounded retry."""
+
+    def __init__(
+        self,
+        base_url: str,
+        timeout_seconds: int = 25,
+        success_ttl_seconds: int = 300,
+        failure_ttl_seconds: int = 60,
+    ):
         self.base_url = base_url.rstrip("/")
         self.timeout_seconds = timeout_seconds
-        self._available: Optional[bool] = None
+        self.success_ttl_seconds = success_ttl_seconds
+        self.failure_ttl_seconds = failure_ttl_seconds
+        self._last_check_ts: float = 0.0
+        self._available: bool = False
+        self._models: set[str] = set()
+
+    def _refresh_status(self) -> None:
+        now = time.monotonic()
+        ttl = self.success_ttl_seconds if self._available else self.failure_ttl_seconds
+        if self._last_check_ts > 0 and (now - self._last_check_ts) < ttl:
+            return
+        self._last_check_ts = now
+        try:
+            with httpx.Client(timeout=2.5) as client:
+                r = client.get(f"{self.base_url}/api/tags")
+            if r.status_code == 200:
+                data = r.json()
+                self._models = {str(m.get("name", "")) for m in data.get("models", []) if m.get("name")}
+                self._available = True
+            else:
+                self._available = False
+                self._models = set()
+        except Exception as exc:
+            logger.debug("Ollama health check failed: %s", exc)
+            self._available = False
+            self._models = set()
 
     def is_available(self) -> bool:
-        if self._available is not None:
-            return self._available
-        try:
-            with httpx.Client(timeout=2.0) as client:
-                r = client.get(f"{self.base_url}/api/tags")
-                self._available = r.status_code == 200
-        except Exception:
-            self._available = False
+        self._refresh_status()
         return self._available
 
-    def generate_json(self, model: str, prompt: str) -> Optional[dict[str, Any]]:
-        if not self.is_available():
+    def has_model(self, model_name: str) -> bool:
+        self._refresh_status()
+        if not self._available:
+            return False
+        if not self._models:
+            return True
+        return any(m == model_name or m.startswith(model_name + ":") for m in self._models)
+
+    def generate_json(self, model: str, prompt: str, max_retries: int = 1) -> Optional[dict[str, Any]]:
+        if not self.is_available() or not self.has_model(model):
             return None
-        try:
-            with httpx.Client(timeout=float(self.timeout_seconds)) as client:
-                r = client.post(
-                    f"{self.base_url}/api/generate",
-                    json={
-                        "model": model,
-                        "prompt": prompt,
-                        "stream": False,
-                        "format": "json",
-                        "options": {"temperature": 0.1},
-                    },
-                )
-            if r.status_code != 200:
-                return None
-            raw_text = r.json().get("response", "").strip()
-            return json.loads(raw_text)
-        except Exception as exc:
-            logger.debug("Ollama call failed (%s): %s", model, exc)
-            return None
+        for attempt in range(max_retries + 1):
+            try:
+                with httpx.Client(timeout=float(self.timeout_seconds)) as client:
+                    r = client.post(
+                        f"{self.base_url}/api/generate",
+                        json={
+                            "model": model,
+                            "prompt": prompt,
+                            "stream": False,
+                            "format": "json",
+                            "options": {"temperature": 0.1},
+                        },
+                    )
+                if r.status_code == 200:
+                    raw_text = r.json().get("response", "").strip()
+                    return json.loads(raw_text)
+                logger.warning("Ollama HTTP %s for model=%s (attempt %d)", r.status_code, model, attempt + 1)
+            except Exception as exc:
+                logger.warning("Ollama call error for model=%s (attempt %d): %s", model, attempt + 1, exc)
+                if attempt < max_retries:
+                    time.sleep(0.5)
+                else:
+                    # Short-circuit future calls until failure_ttl expires
+                    self._available = False
+                    self._last_check_ts = time.monotonic()
+        return None
 
 
 class NewsAnalyzer:
@@ -206,13 +327,28 @@ class NewsAnalyzer:
         return order.get(impact, 0) >= order.get(self.config.ai.min_impact_for_deep_analysis, 1)
 
     def _analyze_with_ollama(self, event: NewsEvent) -> Optional[dict[str, Any]]:
-        if not self.ollama or not self.ollama.is_available():
+        if not self.ollama:
             return None
         model = (
             self.config.ai.reasoning_model
             if self._should_use_deep_model(event.expected_impact, event.confirmed)
             else self.config.ai.triage_model
         )
+        # Persistent cache avoids repeat LLM calls across restarts on unchanged news
+        cache_basis = f"{model}|{event.headline}|{event.what_happened}|{len(event.independent_origins)}|{event.confirmed}"
+        cache_key = hashlib.sha256(cache_basis.encode("utf-8")).hexdigest()[:28]
+        cached = self.db.get_ai_cache(cache_key)
+        if cached:
+            self.db.increment_state_int("ai_calls_skipped_cache", 1)
+            res = dict(cached["response"])
+            res["_model"] = cached["model"]
+            return res
+
+        if not self.ollama.is_available():
+            self.db.set_state("ollama_status", "UNAVAILABLE")
+            return None
+        self.db.set_state("ollama_status", "AVAILABLE")
+
         prompt = (
             "Analyze this verified financial/crypto news event and respond strictly in JSON with keys: "
             "sentiment (BULLISH|BEARISH|NEUTRAL|MIXED), expected_impact (LOW|MEDIUM|HIGH), "
@@ -220,12 +356,14 @@ class NewsAnalyzer:
             "affected_assets (subset of BTC,ETH,SOL,XRP), opportunity_summary (max 25 words).\n"
             f"Headline: {event.headline}\n"
             f"Summary: {event.what_happened}\n"
-            f"Sources ({len(event.corroborating_sources)}): {', '.join(event.corroborating_sources)}\n"
+            f"Independent origins ({len(event.independent_origins)}): {', '.join(event.independent_origins)}\n"
             f"Confirmed: {event.confirmed}"
         )
         parsed = self.ollama.generate_json(model, prompt)
         if parsed:
             self.db.increment_state_int("ai_calls_local", 1)
+            self.db.set_ai_cache(cache_key, model, parsed)
+            self.db.log_event("ai_analysis", f"Analyzed event with {model}", payload={"headline": event.headline[:120], "model": model, "sentiment": parsed.get("sentiment")})
             parsed["_model"] = model
         return parsed
 
@@ -233,6 +371,7 @@ class NewsAnalyzer:
         self,
         items: list[NewsItem],
         recent_returns_pct: Optional[dict[str, float]] = None,
+        candles_by_pair: Optional[dict[str, list[Candle]]] = None,
         use_ai: bool = True,
     ) -> list[NewsEvent]:
         clusters = cluster_news_items(items, window_hours=self.config.news.cluster_window_hours)
@@ -240,8 +379,10 @@ class NewsAnalyzer:
         events: list[NewsEvent] = []
 
         for cluster in clusters:
-            primary = max(cluster, key=lambda x: x.reliability_weight)
+            # Prefer non-correction original or highest-reliability source; record corrections
+            primary = max(cluster, key=lambda x: (x.reliability_weight, int(not x.is_correction)))
             distinct_sources = sorted({i.source_name for i in cluster})
+            independent_origins = count_independent_origins(cluster)
             urls = sorted({i.url for i in cluster})
             tiers = {i.source_tier for i in cluster}
             highest_tier = (
@@ -250,19 +391,23 @@ class NewsAnalyzer:
                 else ("wire" if "wire" in tiers else "crypto_institutional")
             )
 
-            # Confirmation gate: official release OR >= N independent corroborating sources
+            # Confirmation gate uses INDEPENDENT origins (not syndicated reprints!)
             confirmed = (
                 highest_tier == "official"
-                or len(distinct_sources) >= self.config.news.min_corroborating_sources
+                or len(independent_origins) >= self.config.news.min_corroborating_sources
             )
 
             combined_text = " ".join(f"{i.title} {i.summary}" for i in cluster)
             tokens = sorted(_extract_tokens(primary.title))[:6]
             cluster_key = "-".join(tokens) if tokens else primary.fingerprint[:16]
 
-            # Reuse cached analysis when already stored with same source count (credit optimization)
             prev = existing_keys.get(cluster_key)
-            if prev and len(prev.corroborating_sources) == len(distinct_sources) and prev.confirmed == confirmed:
+            if (
+                prev
+                and len(prev.independent_origins or prev.corroborating_sources) == len(independent_origins)
+                and prev.confirmed == confirmed
+                and not any(i.is_correction for i in cluster)
+            ):
                 self.db.increment_state_int("ai_calls_skipped_cache", 1)
                 events.append(prev)
                 continue
@@ -276,23 +421,27 @@ class NewsAnalyzer:
                 combined_text, confirmed, highest_tier
             )
 
-            # Check if market already reacted significantly to avoid chasing stale moves
-            already_reacted = False
-            reaction_note = "No large post-event move detected yet."
-            if recent_returns_pct:
-                max_move = max(abs(recent_returns_pct.get(f"{a}-USD", 0.0)) for a in affected_assets)
-                if max_move >= 3.5:
-                    already_reacted = True
-                    reaction_note = f"Affected asset already moved {max_move:.2f}% recently; risk of chasing."
+            occurred_at = min((i.occurred_at or i.published_at) for i in cluster)
+            published_at = min(i.published_at for i in cluster)
+
+            already_reacted, reaction_in_atrs, reaction_note = evaluate_market_reaction(
+                affected_assets=affected_assets,
+                published_at_iso=published_at,
+                candles_by_pair=candles_by_pair,
+                recent_returns_pct=recent_returns_pct,
+                atr_multiplier=self.config.news.already_reacted_atr_multiplier,
+            )
 
             event = NewsEvent(
                 cluster_key=cluster_key,
                 headline=primary.title,
                 what_happened=primary.summary or primary.title,
-                occurred_at=min(i.published_at for i in cluster),
+                occurred_at=occurred_at,
+                published_at=published_at,
                 detected_at=utc_now_iso(),
                 confirmed=confirmed,
                 corroborating_sources=distinct_sources,
+                independent_origins=independent_origins,
                 source_urls=urls[:6],
                 highest_tier=highest_tier,  # type: ignore[arg-type]
                 categories=categories,
@@ -303,15 +452,15 @@ class NewsAnalyzer:
                 confidence=conf,
                 already_reacted=already_reacted,
                 reaction_note=reaction_note,
+                reaction_in_atrs=reaction_in_atrs,
                 opportunity_summary=(
                     f"{sentiment.title()} bias on {', '.join(affected_assets)} — requires technical confirmation."
                     if confirmed
-                    else "Unverified single-source report; excluded from trade triggers."
+                    else "Unverified or single-origin syndicated report; excluded from trade triggers."
                 ),
                 ai_model_used="deterministic",
             )
 
-            # Only invoke local AI on confirmed MEDIUM/HIGH events (credit & latency optimization)
             if use_ai and confirmed and impact in ("MEDIUM", "HIGH"):
                 ai_res = self._analyze_with_ollama(event)
                 if ai_res:

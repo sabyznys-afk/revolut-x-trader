@@ -1,8 +1,10 @@
 import asyncio
 import hashlib
 import logging
+import random
+import re
 import xml.etree.ElementTree as ET
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from typing import Optional
 
@@ -14,6 +16,16 @@ from revolut_x_trader.news.sources import NEWS_SOURCES, NewsFeedSource
 from revolut_x_trader.storage.db import Database
 
 logger = logging.getLogger("revolut_x_trader.news.collector")
+
+_ORIGIN_PATTERNS: list[tuple[str, str]] = [
+    (r"\breuters\b", "reuters"),
+    (r"\bassociated press\b|\b\(ap\)\b|\bap news\b", "ap"),
+    (r"\bbloomberg\b", "bloomberg"),
+    (r"\bafp\b|agence france-presse", "afp"),
+    (r"\bpr newswire\b|\bbusiness wire\b|\bglobenewswire\b", "newswire"),
+    (r"\bwall street journal\b|\bwsj\b", "wsj"),
+    (r"\bfinancial times\b", "ft"),
+]
 
 
 def _strip_ns(tag: str) -> str:
@@ -31,15 +43,13 @@ def _parse_pub_date(raw: Optional[str]) -> str:
         return dt.astimezone(timezone.utc).isoformat()
     except Exception:
         pass
-    for candidate in (text.replace("Z", "+00:00"),):
-        try:
-            dt = datetime.fromisoformat(candidate)
-            if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=timezone.utc)
-            return dt.astimezone(timezone.utc).isoformat()
-        except Exception:
-            pass
-    return utc_now_iso()
+    try:
+        dt = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc).isoformat()
+    except Exception:
+        return utc_now_iso()
 
 
 def _fingerprint(url: str, title: str) -> str:
@@ -50,10 +60,45 @@ def _fingerprint(url: str, title: str) -> str:
 def _clean_text(raw: Optional[str]) -> str:
     if not raw:
         return ""
-    import re
-
     txt = re.sub(r"<[^>]+>", " ", raw)
     return re.sub(r"\s+", " ", txt).strip()[:600]
+
+
+def detect_origin_attribution(title: str, summary: str, url: str, source_name: str) -> str:
+    combined = f"{title} {summary} {url}".lower()
+    for pat, origin in _ORIGIN_PATTERNS:
+        if re.search(pat, combined):
+            return origin
+    return source_name.lower().split("(")[0].strip()
+
+
+def is_correction_headline(title: str) -> bool:
+    return bool(re.match(r"^(correction|corrected|update\s*\d*|revised|retract)", (title or "").strip(), re.IGNORECASE))
+
+
+def parse_retry_after_seconds(header_value: Optional[str], default_seconds: float) -> float:
+    if not header_value:
+        return default_seconds
+    val = header_value.strip()
+    if val.isdigit():
+        return max(5.0, min(3600.0, float(val)))
+    try:
+        dt = parsedate_to_datetime(val)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        delta = (dt - datetime.now(timezone.utc)).total_seconds()
+        return max(5.0, min(3600.0, delta))
+    except Exception:
+        return default_seconds
+
+
+def compute_backoff_seconds(consecutive_failures: int, retry_after: Optional[str] = None, rng: Optional[random.Random] = None) -> float:
+    r = rng or random
+    base = min(3600.0, 60.0 * (2 ** max(0, consecutive_failures - 1)))
+    jitter = r.uniform(0.0, min(30.0, base * 0.15))
+    if retry_after:
+        return max(parse_retry_after_seconds(retry_after, base), 5.0)
+    return round(min(3600.0, base + jitter), 1)
 
 
 def parse_feed_xml(xml_text: str, source: NewsFeedSource, max_items: int = 20) -> list[NewsItem]:
@@ -90,6 +135,7 @@ def parse_feed_xml(xml_text: str, source: NewsFeedSource, max_items: int = 20) -
             continue
         if not link:
             link = source.url
+        pub_iso = _parse_pub_date(pub)
         items.append(
             NewsItem(
                 fingerprint=_fingerprint(link, title),
@@ -99,7 +145,10 @@ def parse_feed_xml(xml_text: str, source: NewsFeedSource, max_items: int = 20) -
                 title=title,
                 summary=summary,
                 url=link,
-                published_at=_parse_pub_date(pub),
+                published_at=pub_iso,
+                occurred_at=pub_iso,
+                origin_attribution=detect_origin_attribution(title, summary, link, source.name),
+                is_correction=is_correction_headline(title),
                 categories=list(source.categories),
             )
         )
@@ -109,30 +158,100 @@ def parse_feed_xml(xml_text: str, source: NewsFeedSource, max_items: int = 20) -
 
 
 class NewsCollector:
+    """Async RSS/Atom collector with HTTP 429 Retry-After, exponential backoff+jitter, cooldown & fallbacks."""
+
     def __init__(self, config: AppConfig, db: Database, sources: Optional[list[NewsFeedSource]] = None):
         self.config = config
         self.db = db
         self.sources = sources if sources is not None else NEWS_SOURCES
 
-    async def _fetch_one(self, client: httpx.AsyncClient, source: NewsFeedSource) -> tuple[str, list[NewsItem], Optional[str]]:
+    def _is_in_cooldown(self, source_name: str, now_utc: datetime) -> tuple[bool, Optional[str]]:
+        health = self.db.get_news_source_health(source_name)
+        if not health or not health.get("cooldown_until"):
+            return False, None
+        try:
+            cd = datetime.fromisoformat(str(health["cooldown_until"]).replace("Z", "+00:00"))
+            if cd.tzinfo is None:
+                cd = cd.replace(tzinfo=timezone.utc)
+            if cd > now_utc:
+                return True, health["cooldown_until"]
+        except Exception:
+            pass
+        return False, None
+
+    def _record_failure(self, source_name: str, status_label: str, error_msg: str, retry_after: Optional[str] = None) -> float:
+        health = self.db.get_news_source_health(source_name) or {}
+        failures = int(health.get("consecutive_failures") or 0) + 1
+        delay = compute_backoff_seconds(failures, retry_after=retry_after)
+        cooldown_until = (datetime.now(timezone.utc) + timedelta(seconds=delay)).isoformat()
+        self.db.upsert_news_source_health(
+            source_name=source_name,
+            consecutive_failures=failures,
+            last_status=status_label,
+            last_error=error_msg[:240],
+            cooldown_until=cooldown_until,
+        )
+        return delay
+
+    def _record_success(self, source_name: str, status_label: str) -> None:
+        self.db.upsert_news_source_health(
+            source_name=source_name,
+            consecutive_failures=0,
+            last_status=status_label,
+            last_error=None,
+            cooldown_until=None,
+            last_success_at=utc_now_iso(),
+        )
+
+    async def _try_url(self, client: httpx.AsyncClient, url: str, source: NewsFeedSource) -> tuple[int, list[NewsItem], Optional[str], Optional[str]]:
         headers = {"User-Agent": "Mozilla/5.0 (compatible; RevolutXResearchBot/1.0)"}
-        etag, last_mod = self.db.get_http_cache(source.url)
+        etag, last_mod = self.db.get_http_cache(url)
         if etag:
             headers["If-None-Match"] = etag
         if last_mod:
             headers["If-Modified-Since"] = last_mod
 
         try:
-            resp = await client.get(source.url, headers=headers, follow_redirects=True)
+            resp = await client.get(url, headers=headers, follow_redirects=True)
             if resp.status_code == 304:
-                return source.name, [], "304_not_modified"
+                return 304, [], None, None
+            if resp.status_code == 429:
+                return 429, [], "http_429", resp.headers.get("retry-after")
             if resp.status_code >= 400:
-                return source.name, [], f"http_{resp.status_code}"
-            self.db.set_http_cache(source.url, resp.headers.get("etag"), resp.headers.get("last-modified"))
+                return resp.status_code, [], f"http_{resp.status_code}", resp.headers.get("retry-after")
+            self.db.set_http_cache(url, resp.headers.get("etag"), resp.headers.get("last-modified"))
             parsed = parse_feed_xml(resp.text, source, max_items=self.config.news.max_items_per_feed)
-            return source.name, parsed, None
+            return resp.status_code, parsed, None, None
         except Exception as exc:
-            return source.name, [], str(exc)
+            return 0, [], str(exc), None
+
+    async def _fetch_one(self, client: httpx.AsyncClient, source: NewsFeedSource) -> tuple[str, list[NewsItem], Optional[str]]:
+        now_utc = datetime.now(timezone.utc)
+        in_cd, cd_until = self._is_in_cooldown(source.name, now_utc)
+        if in_cd:
+            return source.name, [], f"cooldown_until:{cd_until}"
+
+        urls_to_try = [source.url, *source.fallback_urls]
+        last_err = None
+        last_retry_after = None
+        last_status = "error"
+
+        for idx, url in enumerate(urls_to_try):
+            code, batch, err, retry_after = await self._try_url(client, url, source)
+            if code == 304:
+                self._record_success(source.name, "304_not_modified")
+                return source.name, [], "304_not_modified"
+            if code == 200 and err is None:
+                label = "ok" if idx == 0 else f"ok_fallback_{idx}"
+                self._record_success(source.name, f"{label}:{len(batch)}")
+                return source.name, batch, None
+            last_err = err or f"http_{code}"
+            last_status = f"http_{code}" if code else "transport_error"
+            last_retry_after = retry_after
+
+        # All primary/fallback attempts failed -> enter exponential cooldown (zero retry storms)
+        delay = self._record_failure(source.name, last_status, last_err or "failed", retry_after=last_retry_after)
+        return source.name, [], f"{last_status};cooldown={int(delay)}s"
 
     async def collect_all_async(self) -> tuple[list[NewsItem], dict[str, str]]:
         timeout = httpx.Timeout(self.config.news.request_timeout_seconds)

@@ -1,0 +1,68 @@
+{
+  "btc_order_book_concatenated": "Price (USD)Value (USD)Sum (USD)\n49,200.0310.00K125.01K\n49,194.6455.01K115.01K\n49,187.3015.00K20.00K\n49,184.955.00K5.00K\n49,181.40 (0.01% spread)\n0.01\n49,177.8415.00K15.00K\n49,177.415.00K20.00K\n49,173.6534.99K54.99K",
+  "sol_order_book_concatenated": "Price (USD)Value (USD)Sum (USD)\n59.30620.01K35.01K\n59.30015.00K15.00K\n59.290 (0.03% spread)\n0.001\n59.2805.00K5.00K\n59.27010.00K15.00K",
+  "xrp_order_book_concatenated": "Price (USD)Value (USD)Sum (USD)\n0.736830.01K36.01K\n0.73676.00K6.00K\n0.7366 (0.04% spread)\n0.0001\n0.7364999.65999.65\n0.736334.99K35.99K",
+  "malformed_order_book": "Loading...\n???\nNaN\n999999999.991.00K\n",
+  "authenticated_portfolio_ok": {
+    "job_type": "portfolio_sync",
+    "authenticated": true,
+    "session_expired": false,
+    "available_text": "Available $1,250.50",
+    "landmarks": {
+      "pair_selector_button": true,
+      "ticker_heading": true,
+      "order_book_tab": true,
+      "available_group": true,
+      "order_sides_tablist": true,
+      "order_types_tablist": true,
+      "quote_currency_input": true,
+      "base_currency_input": true
+    },
+    "balances_rows": [
+      "USD 1,250.50 0.00 1,250.50 $1,250.50",
+      "BTC 0.0100 0.0000 0.0100 $491.84"
+    ],
+    "open_order_rows": [
+      "RX1001 BTC-USD BUY LIMIT 0.002/0.005 @ $49,000.00 Partially filled fee $0.09"
+    ],
+    "order_history_rows": [
+      "RX1000 BTC-USD BUY MARKET 0.01 BTC @ $49,180.00 Filled fee $0.44",
+      "RX0999 ETH-USD SELL LIMIT 0.5 ETH @ $1,600.00 Rejected"
+    ]
+  },
+  "session_expired_portfolio": {
+    "job_type": "portfolio_sync",
+    "authenticated": false,
+    "session_expired": true,
+    "available_text": "",
+    "landmarks": {
+      "pair_selector_button": false,
+      "ticker_heading": false,
+      "order_book_tab": false,
+      "available_group": false,
+      "order_sides_tablist": false,
+      "order_types_tablist": false,
+      "quote_currency_input": false,
+      "base_currency_input": false
+    }
+  },
+  "missing_balances_portfolio": {
+    "job_type": "portfolio_sync",
+    "authenticated": true,
+    "session_expired": false,
+    "available_text": "",
+    "balances_rows": [],
+    "open_order_rows": [],
+    "order_history_rows": [],
+    "landmarks": {
+      "pair_selector_button": true,
+      "ticker_heading": true,
+      "order_book_tab": true,
+      "available_group": true,
+      "order_sides_tablist": true,
+      "order_types_tablist": true,
+      "quote_currency_input": true,
+      "base_currency_input": true
+    }
+  }
+}

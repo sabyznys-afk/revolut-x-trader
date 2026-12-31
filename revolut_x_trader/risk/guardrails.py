@@ -10,6 +10,7 @@ class RiskManager:
     """Hard deterministic fail-closed risk guardrails.
 
     Cannot be overridden by AI reasoning or strategy updates.
+    Enforces strict long-only spot accounting (never shorts, never oversells).
     """
 
     def __init__(self, config: AppConfig, db: Database):
@@ -39,6 +40,21 @@ class RiskManager:
         self.db.set_state("emergency_stop", "false")
         self.db.set_state("emergency_stop_reason", "")
         self.db.log_event("risk", "Emergency stop cleared by user", level="WARNING")
+
+    def _available_base_inventory(self, pair: str, mode: str, portfolio: PortfolioState) -> float:
+        asset = pair.upper().split("-")[0]
+        # Exchange balances take priority in LIVE mode when populated
+        if mode == "LIVE" and portfolio.detailed_balances:
+            ex_bal = next((b.available for b in portfolio.detailed_balances if b.asset.upper() == asset), 0.0)
+            reserved_local = self.db.get_reserved_base_for_sell(pair, mode)
+            return max(0.0, ex_bal - reserved_local)
+        if asset in portfolio.balances:
+            total = max(0.0, float(portfolio.balances[asset]))
+        else:
+            pos = next((p for p in portfolio.positions if p.pair.upper() == pair.upper()), None)
+            total = max(0.0, float(pos.quantity_base)) if pos else 0.0
+        reserved = self.db.get_reserved_base_for_sell(pair, mode)
+        return max(0.0, total - reserved)
 
     # --- Hard evaluation ---
     def evaluate_proposal(
@@ -83,10 +99,20 @@ class RiskManager:
                 reasons.append("UI drift detected on Revolut X — LIVE trading suspended until selectors are verified.")
                 return RiskDecision(approved=False, reasons=reasons, checked_rules=checked)
 
-            # 5. Browser authentication check (LIVE only)
+            # 5. Browser authentication & session expiry check (LIVE only)
             checked.append("browser_auth")
             if self.db.get_state("browser_authenticated", "false") != "true":
                 reasons.append("Revolut X browser session is not authenticated.")
+                return RiskDecision(approved=False, reasons=reasons, checked_rules=checked)
+            if self.db.get_state("browser_session_expired", "false") == "true":
+                reasons.append("Revolut X browser session has expired — manual login required.")
+                return RiskDecision(approved=False, reasons=reasons, checked_rules=checked)
+
+            # 6. Reconciliation suspension check (LIVE only)
+            checked.append("reconciliation_health")
+            if self.db.get_state("live_suspended", "false") == "true":
+                susp_reason = self.db.get_state("live_suspended_reason", "Portfolio reconciliation suspended LIVE trading")
+                reasons.append(f"LIVE suspended: {susp_reason}")
                 return RiskDecision(approved=False, reasons=reasons, checked_rules=checked)
 
             max_trade = float(self.config.live_risk_limits.max_trade_amount_usd or 0.0)
@@ -107,12 +133,12 @@ class RiskManager:
             max_price_age = self.config.paper_risk_limits.max_price_age_seconds
             cooldown = self.config.paper_risk_limits.duplicate_order_cooldown_seconds
 
-        # 6. Pair whitelist
+        # 7. Pair whitelist
         checked.append("allowed_pair")
         if proposal.pair.upper() not in self.config.allowed_pairs:
             reasons.append(f"Pair {proposal.pair} is not in allowed_pairs whitelist.")
 
-        # 7. Snapshot existence, exact pair match, and freshness
+        # 8. Snapshot existence, exact pair match, and freshness
         checked.append("price_freshness")
         if snapshot is None:
             reasons.append(f"No Revolut X browser price snapshot available for {proposal.pair}.")
@@ -129,7 +155,7 @@ class RiskManager:
             except Exception:
                 reasons.append("Invalid snapshot timestamp; cannot verify price freshness.")
 
-            # 8. Spread & slippage checks
+            # 9. Spread & slippage checks
             checked.append("spread_and_slippage")
             if snapshot.spread_pct is not None and snapshot.spread_pct > max_spread:
                 reasons.append(f"Spread {snapshot.spread_pct:.3f}% exceeds max {max_spread:.3f}%.")
@@ -138,40 +164,63 @@ class RiskManager:
                 if slip > max_slippage:
                     reasons.append(f"Slippage {slip:.3f}% exceeds max {max_slippage:.3f}%.")
 
-        # 9. Duplicate order prevention
+        # 10. Persistent duplicate order prevention (exact unique key + cooldown window)
         checked.append("duplicate_order_prevention")
         if proposal.idempotency_key:
-            since = (datetime.now(timezone.utc) - timedelta(seconds=cooldown)).isoformat()
-            dup = self.db.find_recent_order_by_key(proposal.idempotency_key, since)
-            if dup:
-                reasons.append(f"Duplicate order blocked (existing order {dup.id}, status={dup.status}).")
+            existing_exact = self.db.find_order_by_idempotency_key(proposal.idempotency_key)
+            if existing_exact and existing_exact.status not in ("REJECTED", "CANCELLED", "BLOCKED"):
+                reasons.append(f"Duplicate order blocked (existing order {existing_exact.id}, state={existing_exact.lifecycle_state}).")
+            else:
+                since = (datetime.now(timezone.utc) - timedelta(seconds=cooldown)).isoformat()
+                dup = self.db.find_recent_order_by_key(proposal.idempotency_key, since)
+                if dup:
+                    reasons.append(f"Duplicate order blocked within cooldown (existing order {dup.id}, status={dup.status}).")
 
-        # 10. Hard sizing, daily loss, open positions, exposure limits
+        # 11. Hard sizing & UTC daily loss limit (includes realized losses + fees)
         checked.append("hard_limits")
         if proposal.trade_size_quote > max_trade:
             reasons.append(f"Trade size ${proposal.trade_size_quote:.2f} exceeds max_trade_amount_usd (${max_trade:.2f}).")
 
-        if portfolio.realized_pnl_today_usd <= -abs(max_daily_loss):
+        utc_today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        db_pnl_today = self.db.get_realized_pnl_today(mode, utc_today)
+        effective_pnl_today = min(portfolio.realized_pnl_today_usd, db_pnl_today)
+        if effective_pnl_today <= -abs(max_daily_loss):
             reasons.append(
-                f"Daily loss limit reached (realized today ${portfolio.realized_pnl_today_usd:.2f} <= -${max_daily_loss:.2f})."
+                f"Daily UTC loss limit reached (net realized today ${effective_pnl_today:.2f} <= -${max_daily_loss:.2f})."
             )
 
+        # 12. Long-only spot accounting for BUY and SELL
         if proposal.side == "BUY":
-            open_pos_count = len([p for p in portfolio.positions if p.quantity_base > 0])
-            already_holding = any(p.pair.upper() == proposal.pair.upper() and p.quantity_base > 0 for p in portfolio.positions)
-            if not already_holding and open_pos_count >= max_open_pos:
-                reasons.append(f"Max open positions reached ({open_pos_count}/{max_open_pos}).")
-            projected_exposure = portfolio.total_exposure_usd + proposal.trade_size_quote
+            checked.append("spot_buy_limits")
+            held_pairs = {p.pair.upper() for p in portfolio.positions if p.quantity_base > 1e-12}
+            pending_buy_pairs = self.db.list_pending_buy_pairs(mode)
+            total_pos_pairs = held_pairs | pending_buy_pairs
+            if proposal.pair.upper() not in total_pos_pairs and len(total_pos_pairs) >= max_open_pos:
+                reasons.append(f"Max open positions reached ({len(total_pos_pairs)}/{max_open_pos}, including pending BUYs).")
+
+            reserved_buy_quote = self.db.get_reserved_quote_for_buy(mode)
+            projected_exposure = portfolio.total_exposure_usd + reserved_buy_quote + proposal.trade_size_quote
             if projected_exposure > max_exposure:
                 reasons.append(
-                    f"Projected exposure ${projected_exposure:.2f} exceeds max_total_exposure_usd (${max_exposure:.2f})."
-                )
-            if proposal.trade_size_quote + proposal.expected_fees > portfolio.cash_quote_usd:
-                reasons.append(
-                    f"Insufficient cash balance (${portfolio.cash_quote_usd:.2f} < ${proposal.trade_size_quote + proposal.expected_fees:.2f})."
+                    f"Projected exposure ${projected_exposure:.2f} (incl. ${reserved_buy_quote:.2f} reserved) exceeds max_total_exposure_usd (${max_exposure:.2f})."
                 )
 
-        # 11. Risk-reward floor
+            available_cash = max(0.0, portfolio.cash_quote_usd - reserved_buy_quote)
+            if proposal.trade_size_quote + proposal.expected_fees > available_cash:
+                reasons.append(
+                    f"Insufficient unreserved cash balance (${available_cash:.2f} < ${proposal.trade_size_quote + proposal.expected_fees:.2f})."
+                )
+        else:
+            checked.append("spot_sell_inventory")
+            available_base = self._available_base_inventory(proposal.pair, mode, portfolio)
+            if available_base <= 1e-12:
+                reasons.append(f"Spot SELL rejected: flat on {proposal.pair} (no unreserved base inventory; short selling is disabled).")
+            elif proposal.trade_size_base > available_base + 1e-12:
+                reasons.append(
+                    f"Spot SELL rejected: insufficient unreserved base inventory (requested {proposal.trade_size_base:.8f} > available {available_base:.8f} {proposal.pair.split('-')[0]})."
+                )
+
+        # 13. Risk-reward floor
         checked.append("min_risk_reward")
         if proposal.expected_risk_reward < self.config.strategy.min_risk_reward_ratio:
             reasons.append(

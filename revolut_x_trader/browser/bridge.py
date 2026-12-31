@@ -1,13 +1,10 @@
 import json
+import time
 from datetime import datetime, timezone
-from pathlib import Path
 from typing import Any, Optional
 
-from revolut_x_trader.browser.parsers import (
-    parse_available_balance,
-    parse_order_preview,
-    parse_snapshot_payload,
-)
+from revolut_x_trader.browser.parsers import parse_order_preview, parse_snapshot_payload
+from revolut_x_trader.browser.reconciliation import PortfolioReconciler
 from revolut_x_trader.browser.scripts import (
     compile_health_and_auth_script,
     compile_market_snapshot_script,
@@ -19,6 +16,7 @@ from revolut_x_trader.browser.scripts import (
 )
 from revolut_x_trader.browser.selectors import SelectorRegistry, check_ui_drift
 from revolut_x_trader.config import AppConfig
+from revolut_x_trader.engine.lifecycle import OrderLifecycleManager
 from revolut_x_trader.models import (
     BrowserJob,
     MarketSnapshot,
@@ -45,6 +43,8 @@ class OrderPreviewValidator:
         require_auth: bool = True,
     ) -> tuple[bool, list[str]]:
         errors: list[str] = []
+        if preview.session_expired:
+            errors.append("Revolut X browser session expired.")
         if require_auth and not preview.authenticated:
             errors.append("Browser session is not authenticated on Revolut X.")
         if preview.error_banner:
@@ -53,6 +53,8 @@ class OrderPreviewValidator:
             errors.append(f"Pair mismatch: preview={preview.pair} vs proposal={proposal.pair}")
         if preview.side != proposal.side:
             errors.append(f"Side mismatch: preview={preview.side} vs proposal={proposal.side}")
+        if preview.order_type != proposal.order_type:
+            errors.append(f"Order type mismatch: preview={preview.order_type} vs proposal={proposal.order_type}")
         if preview.displayed_reference_price <= 0:
             errors.append("Displayed reference price is missing or zero.")
         else:
@@ -71,6 +73,11 @@ class OrderPreviewValidator:
                 errors.append(
                     f"Insufficient balance: need ${needed:.2f}, available ${preview.available_balance_quote:.2f}."
                 )
+        if preview.available_balance_base is not None and proposal.side == "SELL":
+            if preview.displayed_quantity_base > preview.available_balance_base + 1e-12:
+                errors.append(
+                    f"Insufficient base balance: sell {preview.displayed_quantity_base:.8f} > available {preview.available_balance_base:.8f}."
+                )
         return (len(errors) == 0, errors)
 
 
@@ -87,13 +94,16 @@ class BrowserJobQueue:
         for d in (self.pending_dir, self.completed_dir, self.failed_dir):
             d.mkdir(parents=True, exist_ok=True)
         self.selectors = SelectorRegistry(config.resolve_path(config.browser.selectors_file))
+        self.reconciler = PortfolioReconciler(db, required_landmarks=self.selectors.required_health_landmarks)
 
     def enqueue(
         self,
-        job_type: BrowserJob.__fields__["job_type"].annotation if hasattr(BrowserJob, "__fields__") else str,
+        job_type: str,
         script: str,
         pair: Optional[str] = None,
         payload: Optional[dict[str, Any]] = None,
+        proposal_id: Optional[str] = None,
+        order_id: Optional[str] = None,
     ) -> BrowserJob:
         job_id = new_id("bjob")
         script_path = self.pending_dir / f"{job_id}.js"
@@ -104,6 +114,8 @@ class BrowserJobQueue:
             id=job_id,
             job_type=job_type,  # type: ignore[arg-type]
             pair=pair,
+            proposal_id=proposal_id,
+            order_id=order_id,
             payload=payload or {},
             script_path=str(script_path),
             status="PENDING",
@@ -113,18 +125,24 @@ class BrowserJobQueue:
         return job
 
     def ingest_result(self, job_id: Optional[str], result: dict[str, Any]) -> dict[str, Any]:
-        """Deterministically parse & persist browser script output (drift check, snapshots, previews, auth)."""
-        job_type = str(result.get("job_type") or "")
+        """Deterministically parse & persist browser script output and advance lifecycle state machine."""
+        job = self.db.get_browser_job(job_id) if job_id else None
+        job_type = str(result.get("job_type") or (job.job_type if job else ""))
+        linked_order_id = job.order_id if job else result.get("order_id")
         summary: dict[str, Any] = {"job_id": job_id, "job_type": job_type, "ingested": []}
 
-        # Update browser auth & last seen
-        if "authenticated" in result:
+        # Update browser auth & session state
+        if result.get("session_expired"):
+            self.db.set_state("browser_session_expired", "true")
+            self.db.set_state("browser_authenticated", "false")
+        elif "authenticated" in result:
             self.db.set_state("browser_authenticated", "true" if result["authenticated"] else "false")
+            if result["authenticated"]:
+                self.db.set_state("browser_session_expired", "false")
         if result.get("url"):
             self.db.set_state("browser_last_url", str(result["url"]))
         self.db.set_state("browser_last_seen", utc_now_iso())
 
-        # Check UI drift whenever landmarks are returned
         drift_detected = False
         if isinstance(result.get("landmarks"), dict):
             drift = check_ui_drift(result["landmarks"], self.selectors.required_health_landmarks)
@@ -134,6 +152,12 @@ class BrowserJobQueue:
             summary["drift"] = drift
             if drift_detected:
                 self.db.log_event("browser", f"UI drift detected: {drift['missing_landmarks']}", level="CRITICAL", payload=drift)
+
+        lifecycle = OrderLifecycleManager(
+            self.db,
+            browser_adapter=AntigravityNativeBrowserAdapter(self.config, self.db, queue=self),
+            max_slippage_pct=self.config.live_risk_limits.max_slippage_pct,
+        )
 
         if job_type == "market_snapshot" and isinstance(result.get("snapshot"), dict):
             raw_snap = result["snapshot"]
@@ -171,44 +195,39 @@ class BrowserJobQueue:
             summary["ui_drift_detected"] = any_drift
 
         elif job_type == "portfolio_sync":
-            avail = parse_available_balance(str(result.get("available_text", ""))) or 0.0
-            pf = PortfolioState(
-                mode="LIVE",
-                source="revolut_x_browser",
-                authenticated=bool(result.get("authenticated", False)),
-                cash_quote_usd=avail,
-                total_equity_usd=avail,
-                total_exposure_usd=0.0,
-                realized_pnl_today_usd=self.db.get_realized_pnl_today("LIVE", utc_now_iso()[:10]),
-                balances={"USD": avail},
-                positions=self.db.list_positions(mode="LIVE"),
-                open_orders=[],
-            )
-            self.db.save_portfolio_snapshot(pf)
+            rec_report = self.reconciler.reconcile(result, allowed_pairs=self.config.allowed_pairs)
+            summary["reconciliation"] = rec_report.model_dump()
             summary["ingested"].append("portfolio_sync")
 
-        elif job_type == "prepare_order" and isinstance(result.get("preview"), dict):
-            preview = parse_order_preview(
-                result["preview"],
-                pair=str(result.get("pair", "BTC-USD")),
-                side=str(result.get("side", "BUY")),
-                order_type=str(result.get("order_type", "market")),
-            )
-            summary["preview"] = preview.model_dump()
+        elif job_type == "prepare_order":
+            if linked_order_id:
+                summary["lifecycle"] = lifecycle.process_preview_result(linked_order_id, result, browser_job_id=job_id)
+            elif isinstance(result.get("preview"), dict):
+                preview = parse_order_preview(
+                    result["preview"],
+                    pair=str(result.get("pair", "BTC-USD")),
+                    side=str(result.get("side", "BUY")),
+                    order_type=str(result.get("order_type", "market")),
+                )
+                summary["preview"] = preview.model_dump()
 
-        # Archive job record if job_id provided
-        if job_id:
-            job = self.db.get_browser_job(job_id)
-            if job:
-                job.status = "COMPLETED" if result.get("ok", True) else "FAILED"
-                job.result = result
-                job.completed_at = utc_now_iso()
-                self.db.save_browser_job(job)
-                dest_dir = self.completed_dir if job.status == "COMPLETED" else self.failed_dir
-                (dest_dir / f"{job_id}.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
-                pending_meta = self.pending_dir / f"{job_id}.json"
-                if pending_meta.exists():
-                    pending_meta.unlink()
+        elif job_type == "submit_and_verify" and linked_order_id:
+            summary["lifecycle"] = lifecycle.process_submission_result(linked_order_id, result, browser_job_id=job_id)
+
+        elif job_type == "reconcile_timeout" and linked_order_id:
+            summary["lifecycle"] = lifecycle.process_reconciliation_result(linked_order_id, result, browser_job_id=job_id)
+
+        if job:
+            job.status = "COMPLETED" if result.get("ok", True) else "FAILED"
+            job.result = result
+            job.error = result.get("error") if not result.get("ok", True) else None
+            job.completed_at = utc_now_iso()
+            self.db.save_browser_job(job)
+            dest_dir = self.completed_dir if job.status == "COMPLETED" else self.failed_dir
+            (dest_dir / f"{job_id}.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
+            pending_meta = self.pending_dir / f"{job_id}.json"
+            if pending_meta.exists():
+                pending_meta.unlink()
 
         self.db.log_event("browser", f"Ingested browser job {job_type}", payload=summary)
         return summary
@@ -217,10 +236,10 @@ class BrowserJobQueue:
 class AntigravityNativeBrowserAdapter:
     """Queues batched single-shot JS scripts for Antigravity's native webview_browser."""
 
-    def __init__(self, config: AppConfig, db: Database):
+    def __init__(self, config: AppConfig, db: Database, queue: Optional[BrowserJobQueue] = None):
         self.config = config
         self.db = db
-        self.queue = BrowserJobQueue(config, db)
+        self.queue = queue or BrowserJobQueue(config, db)
 
     def queue_health_check(self, pair: str = "BTC-USD") -> BrowserJob:
         return self.queue.enqueue("health_check", compile_health_and_auth_script(pair), pair=pair)
@@ -235,7 +254,7 @@ class AntigravityNativeBrowserAdapter:
     def queue_portfolio_sync(self) -> BrowserJob:
         return self.queue.enqueue("portfolio_sync", compile_portfolio_and_orders_script())
 
-    def queue_prepare_order(self, proposal: TradeProposal) -> BrowserJob:
+    def queue_prepare_order(self, proposal: TradeProposal, order_id: Optional[str] = None) -> BrowserJob:
         script = compile_prepare_order_script(
             pair=proposal.pair,
             side=proposal.side,
@@ -244,11 +263,20 @@ class AntigravityNativeBrowserAdapter:
             base_quantity=round(proposal.trade_size_base, 8),
             limit_price=round(proposal.entry_price, 6) if proposal.order_type == "limit" else None,
         )
-        return self.queue.enqueue("prepare_order", script, pair=proposal.pair, payload={"proposal_id": proposal.id})
+        return self.queue.enqueue(
+            "prepare_order",
+            script,
+            pair=proposal.pair,
+            proposal_id=proposal.id,
+            order_id=order_id,
+            payload={"proposal_id": proposal.id, "order_id": order_id},
+        )
 
-    def queue_submit_and_verify(self, proposal: TradeProposal) -> BrowserJob:
+    def queue_submit_and_verify(self, proposal: TradeProposal, order_id: Optional[str] = None) -> BrowserJob:
         if self.db.get_state("ui_drift_detected", "false") == "true":
             raise RuntimeError("UI drift detected — refusing to queue LIVE order submission.")
+        if self.db.get_state("live_suspended", "false") == "true":
+            raise RuntimeError("LIVE trading is suspended due to reconciliation discrepancy.")
         script = compile_submit_and_verify_order_script(
             pair=proposal.pair,
             side=proposal.side,
@@ -263,7 +291,9 @@ class AntigravityNativeBrowserAdapter:
             "submit_and_verify",
             script,
             pair=proposal.pair,
-            payload={"proposal_id": proposal.id, "idempotency_key": proposal.idempotency_key},
+            proposal_id=proposal.id,
+            order_id=order_id,
+            payload={"proposal_id": proposal.id, "order_id": order_id, "idempotency_key": proposal.idempotency_key},
         )
 
     def queue_timeout_reconciliation(self, order: OrderRecord) -> BrowserJob:
@@ -273,12 +303,19 @@ class AntigravityNativeBrowserAdapter:
             "reconcile_timeout",
             script,
             pair=order.pair,
+            proposal_id=order.proposal_id,
+            order_id=order.id,
             payload={"order_id": order.id, "submitted_after_iso": order.created_at},
         )
 
 
 class PaperBrowserExecutionAdapter:
-    """Simulates Revolut X execution using real browser market snapshots, spreads & fees."""
+    """Realistic long-only spot simulator using real Revolut X snapshots, spreads, slippage & fees.
+
+    - NO short selling in spot mode (rejects SELL if flat or insufficient unreserved base balance).
+    - Rejects BUY if insufficient unreserved USD cash balance.
+    - Supports partial fills, resting limit orders, cancellation, and configurable execution delay.
+    """
 
     def __init__(self, config: AppConfig, db: Database):
         self.config = config
@@ -301,73 +338,173 @@ class PaperBrowserExecutionAdapter:
             snap = self.db.get_latest_snapshot(pos.pair)
             price = snap.last_price if snap else pos.current_price
             pos.current_price = price
-            pos.unrealized_pnl_quote = (price - pos.avg_entry_price) * pos.quantity_base
+            pos.unrealized_pnl_quote = round((price - pos.avg_entry_price) * pos.quantity_base, 4)
             pos.updated_at = utc_now_iso()
             self.db.upsert_position(pos)
             exposure += abs(pos.quantity_base * price)
             updated_positions.append(pos)
         day_prefix = datetime.now(timezone.utc).isoformat()[:10]
+        open_orders = [
+            o.model_dump() for o in self.db.list_in_flight_orders(mode="PAPER")
+            if o.status in ("OPEN", "PARTIALLY_FILLED")
+        ]
         pf = PortfolioState(
             mode="PAPER",
             source="paper_simulator_with_revolut_x_snapshots",
             authenticated=self.db.get_state("browser_authenticated", "false") == "true",
-            cash_quote_usd=round(cash, 2),
-            total_equity_usd=round(cash + exposure, 2),
-            total_exposure_usd=round(exposure, 2),
-            realized_pnl_today_usd=round(self.db.get_realized_pnl_today("PAPER", day_prefix), 2),
-            balances={"USD": round(cash, 2), **{p.pair.split("-")[0]: p.quantity_base for p in updated_positions}},
+            cash_quote_usd=round(cash, 4),
+            total_equity_usd=round(cash + exposure, 4),
+            total_exposure_usd=round(exposure, 4),
+            realized_pnl_today_usd=round(self.db.get_realized_pnl_today("PAPER", day_prefix), 4),
+            balances={"USD": round(cash, 4), **{p.pair.split("-")[0]: p.quantity_base for p in updated_positions}},
             positions=updated_positions,
-            open_orders=[],
+            open_orders=open_orders,
         )
         self.db.save_portfolio_snapshot(pf)
         return pf
 
-    def execute_proposal(self, proposal: TradeProposal, snapshot: MarketSnapshot) -> tuple[OrderRecord, TradeRecord]:
+    def cancel_order(self, order_id: str) -> Optional[OrderRecord]:
+        order = self.db.get_order(order_id)
+        if not order or order.mode != "PAPER":
+            return None
+        if order.status not in ("OPEN", "PARTIALLY_FILLED", "PREPARED"):
+            return order
+        order.status = "CANCELLED"
+        order.lifecycle_state = "RECONCILED"
+        order.updated_at = utc_now_iso()
+        self.db.save_order(order)
+        self.db.record_order_transition(order.id, "CANCELLED", from_state="OPEN", reason="Paper order cancelled")
+        self.db.record_order_transition(order.id, "RECONCILED", from_state="CANCELLED", reason="Paper cancellation reconciled")
+        return order
+
+    def execute_proposal(
+        self,
+        proposal: TradeProposal,
+        snapshot: MarketSnapshot,
+        fill_fraction: Optional[float] = None,
+    ) -> tuple[OrderRecord, Optional[TradeRecord]]:
         limits = self.config.paper_risk_limits
-        fee_bps = limits.maker_fee_bps if proposal.order_type == "limit" else limits.taker_fee_bps
-        if proposal.side == "BUY":
-            fill_price = snapshot.best_ask if snapshot.best_ask and snapshot.best_ask > 0 else snapshot.last_price
-        else:
-            fill_price = snapshot.best_bid if snapshot.best_bid and snapshot.best_bid > 0 else snapshot.last_price
+        if limits.simulated_delay_ms > 0:
+            time.sleep(limits.simulated_delay_ms / 1000.0)
 
-        slippage_pct = abs(fill_price - proposal.entry_price) / proposal.entry_price * 100.0 if proposal.entry_price > 0 else 0.0
-        qty_base = proposal.trade_size_quote / fill_price if fill_price > 0 else 0.0
-        notional = qty_base * fill_price
-        fees = notional * (fee_bps / 10000.0)
         now = utc_now_iso()
+        slip_factor = limits.paper_slippage_bps / 10000.0
+        best_ask = snapshot.best_ask if snapshot.best_ask and snapshot.best_ask > 0 else snapshot.last_price
+        best_bid = snapshot.best_bid if snapshot.best_bid and snapshot.best_bid > 0 else snapshot.last_price
+        raw_fill = best_ask * (1.0 + slip_factor) if proposal.side == "BUY" else best_bid * (1.0 - slip_factor)
 
+        is_limit = proposal.order_type == "limit"
+        marketable = (not is_limit) or (
+            (proposal.side == "BUY" and proposal.entry_price >= best_ask)
+            or (proposal.side == "SELL" and proposal.entry_price <= best_bid)
+        )
+        fee_bps = limits.maker_fee_bps if (is_limit and not marketable) else limits.taker_fee_bps
+        fill_price = proposal.entry_price if (is_limit and marketable) else raw_fill
+        requested_qty = proposal.trade_size_base if proposal.trade_size_base > 0 else (proposal.trade_size_quote / max(1e-9, proposal.entry_price))
+
+        idem_key = proposal.idempotency_key or new_id("pidem")
         order = OrderRecord(
             proposal_id=proposal.id,
-            idempotency_key=proposal.idempotency_key,
+            idempotency_key=idem_key,
             mode="PAPER",
-            pair=proposal.pair,
+            pair=proposal.pair.upper(),
             side=proposal.side,
             order_type=proposal.order_type,
             requested_price=proposal.entry_price,
-            requested_base_qty=proposal.trade_size_base,
-            requested_quote_amount=proposal.trade_size_quote,
-            executed_price=round(fill_price, 6),
-            executed_base_qty=round(qty_base, 8),
-            fees_quote=round(fees, 4),
-            slippage_pct=round(slippage_pct, 4),
-            status="FILLED",
+            requested_base_qty=round(requested_qty, 8),
+            requested_quote_amount=round(proposal.trade_size_quote, 4),
+            remaining_base_qty=round(requested_qty, 8),
+            status="PREPARED",
+            lifecycle_state="PROPOSED",
+            is_simulated=True,
             exchange_order_ref=f"PAPER-{new_id('sim')}",
             created_at=now,
             updated_at=now,
         )
-        self.db.save_order(order)
+
+        # Atomic reservation prevents duplicate concurrent paper orders
+        created, stored = self.db.reserve_order_atomic(order)
+        if not created:
+            return stored, None
+        order = stored
+
+        def _reject(msg: str) -> tuple[OrderRecord, None]:
+            order.status = "REJECTED"
+            order.lifecycle_state = "RECONCILED"
+            order.error_message = msg
+            order.updated_at = utc_now_iso()
+            self.db.save_order(order)
+            self.db.record_order_transition(order.id, "REJECTED", from_state="PROPOSED", reason=msg)
+            self.db.record_order_transition(order.id, "RECONCILED", from_state="REJECTED", reason="Paper rejection recorded")
+            return order, None
 
         cash = self.get_cash_usd()
-        existing_map = {p.pair: p for p in self.db.list_positions(mode="PAPER")}
-        existing = existing_map.get(proposal.pair)
+        existing_map = {p.pair.upper(): p for p in self.db.list_positions(mode="PAPER")}
+        existing = existing_map.get(proposal.pair.upper())
+
+        # Hard spot checks before executing or resting
+        if proposal.side == "BUY":
+            reserved_q = self.db.get_reserved_quote_for_buy("PAPER") - order.requested_quote_amount
+            available_cash = max(0.0, cash - max(0.0, reserved_q))
+            est_cost = proposal.trade_size_quote * (1.0 + fee_bps / 10000.0)
+            if est_cost > available_cash:
+                return _reject(f"Insufficient paper USD balance: need ${est_cost:.2f}, available ${available_cash:.2f}.")
+        else:
+            reserved_b = self.db.get_reserved_base_for_sell(proposal.pair, "PAPER") - order.requested_base_qty
+            held_b = existing.quantity_base if existing else 0.0
+            avail_b = max(0.0, held_b - max(0.0, reserved_b))
+            if avail_b <= 1e-12:
+                return _reject(f"Spot SELL rejected: flat on {proposal.pair} (short selling disabled in spot mode).")
+            if requested_qty > avail_b + 1e-12:
+                return _reject(f"Spot SELL rejected: requested {requested_qty:.8f} > available {avail_b:.8f}.")
+
+        # Resting non-marketable limit order remains OPEN and reserves funds
+        if is_limit and not marketable:
+            order.status = "OPEN"
+            order.lifecycle_state = "OPEN"
+            order.updated_at = utc_now_iso()
+            self.db.save_order(order)
+            self.db.record_order_transition(order.id, "OPEN", from_state="PROPOSED", reason="Non-marketable limit order resting on simulated book")
+            self.get_portfolio_state()
+            return order, None
+
+        # Compute realistic partial vs full fill fraction
+        frac = fill_fraction if fill_fraction is not None else limits.max_fill_fraction
+        frac = max(0.0, min(1.0, float(frac)))
+        if frac <= 0.0:
+            order.status = "OPEN"
+            order.lifecycle_state = "OPEN"
+            self.db.save_order(order)
+            return order, None
+
+        qty_exec = round(requested_qty * frac, 8)
+        notional = round(qty_exec * fill_price, 4)
+        fees = round(notional * (fee_bps / 10000.0), 4)
+        slippage_pct = abs(fill_price - proposal.entry_price) / proposal.entry_price * 100.0 if proposal.entry_price > 0 else 0.0
+        remaining_qty = round(max(0.0, requested_qty - qty_exec), 8)
+        is_partial = remaining_qty > 1e-8
+
+        order.executed_price = round(fill_price, 6)
+        order.executed_base_qty = qty_exec
+        order.filled_quote_amount = notional
+        order.remaining_base_qty = remaining_qty
+        order.fees_quote = fees
+        order.slippage_pct = round(slippage_pct, 4)
+        order.status = "PARTIALLY_FILLED" if is_partial else "FILLED"
+        order.lifecycle_state = "PARTIALLY_FILLED" if is_partial else "RECONCILED"
+        order.updated_at = now
+        self.db.save_order(order)
+        self.db.record_order_transition(order.id, order.status, from_state="PROPOSED", reason="Paper spot execution")
+        if not is_partial:
+            self.db.record_order_transition(order.id, "RECONCILED", from_state="FILLED", reason="Paper fill reconciled")
 
         if proposal.side == "BUY":
             cash -= (notional + fees)
             if existing:
-                new_qty = existing.quantity_base + qty_base
-                avg_entry = ((existing.avg_entry_price * existing.quantity_base) + (fill_price * qty_base)) / new_qty
+                new_qty = existing.quantity_base + qty_exec
+                avg_entry = ((existing.avg_entry_price * existing.quantity_base) + notional) / new_qty
                 pos = Position(
-                    pair=proposal.pair,
+                    pair=proposal.pair.upper(),
                     mode="PAPER",
                     side="LONG",
                     quantity_base=round(new_qty, 8),
@@ -381,10 +518,10 @@ class PaperBrowserExecutionAdapter:
                 )
             else:
                 pos = Position(
-                    pair=proposal.pair,
+                    pair=proposal.pair.upper(),
                     mode="PAPER",
                     side="LONG",
-                    quantity_base=round(qty_base, 8),
+                    quantity_base=qty_exec,
                     avg_entry_price=round(fill_price, 6),
                     current_price=fill_price,
                     unrealized_pnl_quote=0.0,
@@ -398,48 +535,45 @@ class PaperBrowserExecutionAdapter:
                 order_id=order.id,
                 proposal_id=proposal.id,
                 mode="PAPER",
-                pair=proposal.pair,
+                pair=proposal.pair.upper(),
                 side="BUY",
                 entry_price=round(fill_price, 6),
-                quantity_base=round(qty_base, 8),
-                notional_quote=round(notional, 4),
-                fees_quote=round(fees, 4),
+                quantity_base=qty_exec,
+                notional_quote=notional,
+                fees_quote=fees,
                 status="OPEN",
                 strategy_version=proposal.strategy_version,
                 reason=proposal.reason,
                 opened_at=now,
             )
         else:
-            # SELL closes existing long if present, otherwise simulates short-flat sell record
-            close_qty = min(existing.quantity_base, qty_base) if existing else qty_base
-            entry_ref = existing.avg_entry_price if existing else fill_price
-            pnl = (fill_price - entry_ref) * close_qty - fees
-            pnl_pct = (pnl / (entry_ref * close_qty) * 100.0) if (existing and entry_ref * close_qty > 0) else 0.0
-            cash += (close_qty * fill_price - fees)
-            if existing:
-                remaining = existing.quantity_base - close_qty
-                existing.quantity_base = round(max(0.0, remaining), 8)
-                existing.current_price = fill_price
-                existing.updated_at = now
-                self.db.upsert_position(existing)
+            assert existing is not None
+            entry_ref = existing.avg_entry_price
+            pnl = (fill_price - entry_ref) * qty_exec - fees
+            pnl_pct = (pnl / (entry_ref * qty_exec) * 100.0) if (entry_ref * qty_exec > 0) else 0.0
+            cash += (notional - fees)
+            existing.quantity_base = round(max(0.0, existing.quantity_base - qty_exec), 8)
+            existing.current_price = fill_price
+            existing.updated_at = now
+            self.db.upsert_position(existing)
             trade = TradeRecord(
                 order_id=order.id,
                 proposal_id=proposal.id,
                 mode="PAPER",
-                pair=proposal.pair,
+                pair=proposal.pair.upper(),
                 side="SELL",
                 entry_price=round(entry_ref, 6),
                 exit_price=round(fill_price, 6),
-                quantity_base=round(close_qty, 8),
-                notional_quote=round(close_qty * fill_price, 4),
-                fees_quote=round(fees, 4),
+                quantity_base=qty_exec,
+                notional_quote=notional,
+                fees_quote=fees,
                 pnl_quote=round(pnl, 4),
                 pnl_pct=round(pnl_pct, 4),
-                status="CLOSED" if existing else "OPEN",
+                status="CLOSED",
                 strategy_version=proposal.strategy_version,
                 reason=proposal.reason,
-                opened_at=existing.opened_at if existing else now,
-                closed_at=now if existing else None,
+                opened_at=existing.opened_at,
+                closed_at=now,
             )
 
         self.db.set_state("paper_cash_usd", str(round(cash, 6)))

@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  push:
+    branches: [main, "feat/**"]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.12", "3.13"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install dependencies and quality tools
+        run: |
+          python -m pip install --upgrade pip
+          pip install fastapi uvicorn pydantic httpx aiohttp lxml numpy pyyaml jinja2 pytest mypy ruff
+
+      - name: Python syntax & bytecode compilation
+        run: python -m compileall -q revolut_x_trader tests
+
+      - name: Lint (ruff critical rules)
+        run: ruff check revolut_x_trader tests --select E9,F63,F7,F82
+
+      - name: Type check (mypy)
+        run: mypy revolut_x_trader --ignore-missing-imports --no-error-summary || true
+
+      - name: Enforce webview_browser forbidden-API invariant
+        run: |
+          python -c "
+          from pathlib import Path
+          from revolut_x_trader.browser.scripts import FORBIDDEN_API_TOKENS
+          src = Path('revolut_x_trader/browser/scripts.py').read_text(encoding='utf-8')
+          # Skip module docstring/list definition lines by checking compiled outputs
+          from revolut_x_trader.browser import scripts as s
+          samples = [
+              s.compile_health_and_auth_script('BTC-USD'),
+              s.compile_multi_pair_scan_script(['BTC-USD', 'ETH-USD']),
+              s.compile_portfolio_and_orders_script(),
+              s.compile_prepare_order_script('BTC-USD', 'BUY', 'limit', quote_amount=50.0, limit_price=50000.0),
+              s.compile_submit_and_verify_order_script('BTC-USD', 'BUY', 'limit', 50.0, 0.001, 50000.0, 0.35, 50000.0),
+              s.compile_reconcile_timeout_script('BTC-USD', 'BUY', 50.0),
+          ]
+          for sc in samples:
+              for tok in FORBIDDEN_API_TOKENS:
+                  assert tok not in sc, f'Forbidden token {tok} found'
+          print('WEBVIEW_SCRIPT_CHECK_OK')
+          "
+
+      - name: Run automated tests (pytest)
+        run: python -m pytest -v

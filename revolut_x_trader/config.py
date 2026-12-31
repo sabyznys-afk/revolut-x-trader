@@ -70,6 +70,9 @@ class PaperRiskLimits(BaseModel):
     duplicate_order_cooldown_seconds: int = 60
     taker_fee_bps: float = 9.0
     maker_fee_bps: float = 0.0
+    paper_slippage_bps: float = 2.0
+    max_fill_fraction: float = 1.0
+    simulated_delay_ms: int = 0
 
 
 class NewsConfig(BaseModel):

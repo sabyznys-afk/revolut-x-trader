@@ -8,6 +8,7 @@ class NewsFeedSource:
     tier: str  # "official" | "wire" | "crypto_institutional"
     reliability_weight: float
     categories: list[str] = field(default_factory=list)
+    fallback_urls: list[str] = field(default_factory=list)
 
 
 # Official central bank / regulator, top-tier financial wires, and crypto institutional sources
@@ -48,6 +49,7 @@ NEWS_SOURCES: list[NewsFeedSource] = [
         tier="wire",
         reliability_weight=0.88,
         categories=["macro", "markets", "politics", "rates"],
+        fallback_urls=["https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=10000664"],
     ),
     NewsFeedSource(
         name="BBC Business",
@@ -90,6 +92,7 @@ NEWS_SOURCES: list[NewsFeedSource] = [
         tier="wire",
         reliability_weight=0.90,
         categories=["geopolitics", "politics", "macro", "crypto"],
+        fallback_urls=["https://news.google.com/rss/search?q=%22Associated+Press%22+economy+OR+bitcoin+OR+fed&hl=en-US&gl=US&ceid=US:en"],
     ),
     # Crypto & institutional intelligence
     NewsFeedSource(
@@ -98,6 +101,7 @@ NEWS_SOURCES: list[NewsFeedSource] = [
         tier="crypto_institutional",
         reliability_weight=0.84,
         categories=["crypto", "etf", "institutional", "regulation", "security"],
+        fallback_urls=["https://decrypt.co/feed"],
     ),
     NewsFeedSource(
         name="The Block",

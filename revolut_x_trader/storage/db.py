@@ -1,17 +1,21 @@
 import json
 import sqlite3
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
 
 from revolut_x_trader.models import (
+    AssetBalance,
     BrowserJob,
     Candle,
     EvaluationReport,
     MarketSnapshot,
     NewsEvent,
     OrderRecord,
+    OrderTransitionRecord,
     PortfolioState,
     Position,
+    ReconciliationReport,
     TradeProposal,
     TradeRecord,
     utc_now_iso,
@@ -42,9 +46,11 @@ CREATE TABLE IF NOT EXISTS news_events (
     headline TEXT NOT NULL,
     what_happened TEXT NOT NULL,
     occurred_at TEXT NOT NULL,
+    published_at TEXT,
     detected_at TEXT NOT NULL,
     confirmed INTEGER NOT NULL,
     corroborating_sources_json TEXT NOT NULL,
+    independent_origins_json TEXT NOT NULL DEFAULT '[]',
     source_urls_json TEXT NOT NULL,
     highest_tier TEXT NOT NULL,
     categories_json TEXT NOT NULL,
@@ -55,8 +61,26 @@ CREATE TABLE IF NOT EXISTS news_events (
     confidence REAL NOT NULL,
     already_reacted INTEGER NOT NULL,
     reaction_note TEXT NOT NULL,
+    reaction_in_atrs REAL,
     opportunity_summary TEXT NOT NULL,
     ai_model_used TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS news_source_health (
+    source_name TEXT PRIMARY KEY,
+    consecutive_failures INTEGER NOT NULL DEFAULT 0,
+    last_status TEXT,
+    last_error TEXT,
+    cooldown_until TEXT,
+    last_success_at TEXT,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ai_analysis_cache (
+    cache_key TEXT PRIMARY KEY,
+    model TEXT NOT NULL,
+    response_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS market_snapshots (
@@ -151,15 +175,58 @@ CREATE TABLE IF NOT EXISTS orders (
     requested_quote_amount REAL NOT NULL,
     executed_price REAL,
     executed_base_qty REAL,
+    filled_quote_amount REAL NOT NULL DEFAULT 0.0,
+    remaining_base_qty REAL,
     fees_quote REAL NOT NULL,
     slippage_pct REAL NOT NULL,
     status TEXT NOT NULL,
+    lifecycle_state TEXT NOT NULL DEFAULT 'PROPOSED',
+    preview_job_id TEXT,
+    submit_job_id TEXT,
+    reconcile_job_id TEXT,
     exchange_order_ref TEXT,
+    is_simulated INTEGER NOT NULL DEFAULT 0,
     error_message TEXT,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_orders_idem ON orders(idempotency_key, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS order_state_transitions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    order_id TEXT NOT NULL,
+    proposal_id TEXT,
+    from_state TEXT,
+    to_state TEXT NOT NULL,
+    browser_job_id TEXT,
+    evidence_json TEXT NOT NULL DEFAULT '{}',
+    reason TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_order_trans_order ON order_state_transitions(order_id, id ASC);
+
+CREATE TABLE IF NOT EXISTS reconciliation_reports (
+    id TEXT PRIMARY KEY,
+    status TEXT NOT NULL,
+    authenticated INTEGER NOT NULL,
+    session_expired INTEGER NOT NULL,
+    discrepancies_json TEXT NOT NULL,
+    preserved_previous_snapshot INTEGER NOT NULL,
+    live_suspended INTEGER NOT NULL,
+    balances_count INTEGER NOT NULL DEFAULT 0,
+    open_orders_count INTEGER NOT NULL DEFAULT 0,
+    history_count INTEGER NOT NULL DEFAULT 0,
+    summary TEXT NOT NULL,
+    details_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS distributed_locks (
+    lock_name TEXT PRIMARY KEY,
+    owner_id TEXT NOT NULL,
+    acquired_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS positions (
     pair TEXT NOT NULL,
@@ -209,6 +276,7 @@ CREATE TABLE IF NOT EXISTS portfolio_snapshots (
     total_exposure_usd REAL NOT NULL,
     realized_pnl_today_usd REAL NOT NULL,
     balances_json TEXT NOT NULL,
+    detailed_balances_json TEXT NOT NULL DEFAULT '[]',
     positions_json TEXT NOT NULL,
     open_orders_json TEXT NOT NULL,
     updated_at TEXT NOT NULL
@@ -237,6 +305,8 @@ CREATE TABLE IF NOT EXISTS browser_jobs (
     id TEXT PRIMARY KEY,
     job_type TEXT NOT NULL,
     pair TEXT,
+    proposal_id TEXT,
+    order_id TEXT,
     payload_json TEXT NOT NULL,
     script_path TEXT NOT NULL,
     status TEXT NOT NULL,
@@ -254,6 +324,24 @@ CREATE TABLE IF NOT EXISTS http_cache (
 );
 """
 
+_IN_FLIGHT_STATES = (
+    "PROPOSED",
+    "RISK_APPROVED",
+    "PREVIEW_PENDING",
+    "PREVIEW_VALIDATED",
+    "SUBMISSION_PENDING",
+    "SUBMITTED",
+    "OPEN",
+    "PARTIALLY_FILLED",
+    "TIMEOUT_UNRECONCILED",
+)
+
+
+def _row_to_order(r: sqlite3.Row) -> OrderRecord:
+    d = dict(r)
+    d["is_simulated"] = bool(d.get("is_simulated", 0))
+    return OrderRecord(**d)
+
 
 class Database:
     def __init__(self, db_path: Path):
@@ -264,11 +352,39 @@ class Database:
     def connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path), timeout=30.0)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout=30000")
         return conn
+
+    def _ensure_column(self, conn: sqlite3.Connection, table: str, column: str, definition: str) -> None:
+        cols = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+        if column not in cols:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
 
     def _init_schema(self) -> None:
         with self.connect() as conn:
             conn.executescript(SCHEMA_SQL)
+            # Idempotent column migrations for pre-Phase-2 databases
+            self._ensure_column(conn, "orders", "filled_quote_amount", "REAL NOT NULL DEFAULT 0.0")
+            self._ensure_column(conn, "orders", "remaining_base_qty", "REAL")
+            self._ensure_column(conn, "orders", "lifecycle_state", "TEXT NOT NULL DEFAULT 'PROPOSED'")
+            self._ensure_column(conn, "orders", "preview_job_id", "TEXT")
+            self._ensure_column(conn, "orders", "submit_job_id", "TEXT")
+            self._ensure_column(conn, "orders", "reconcile_job_id", "TEXT")
+            self._ensure_column(conn, "orders", "is_simulated", "INTEGER NOT NULL DEFAULT 0")
+            self._ensure_column(conn, "browser_jobs", "proposal_id", "TEXT")
+            self._ensure_column(conn, "browser_jobs", "order_id", "TEXT")
+            self._ensure_column(conn, "portfolio_snapshots", "detailed_balances_json", "TEXT NOT NULL DEFAULT '[]'")
+            self._ensure_column(conn, "news_events", "published_at", "TEXT")
+            self._ensure_column(conn, "news_events", "independent_origins_json", "TEXT NOT NULL DEFAULT '[]'")
+            self._ensure_column(conn, "news_events", "reaction_in_atrs", "REAL")
+
+            # Enforce persistent unique idempotency keys on orders table
+            try:
+                conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_unique_idem ON orders(idempotency_key)")
+            except sqlite3.IntegrityError:
+                # Existing legacy duplicate rows: keep index creation safe without crashing startup
+                pass
+
             now = utc_now_iso()
             defaults = {
                 "emergency_stop": "false",
@@ -276,10 +392,16 @@ class Database:
                 "ui_drift_detected": "false",
                 "ui_drift_details": "{}",
                 "browser_authenticated": "false",
+                "browser_session_expired": "false",
                 "browser_last_seen": "",
                 "browser_last_url": "",
+                "reconciliation_status": "NEVER_SYNCED",
+                "reconciliation_last_at": "",
+                "live_suspended": "false",
+                "live_suspended_reason": "",
                 "ai_calls_local": "0",
                 "ai_calls_skipped_cache": "0",
+                "ollama_status": "UNKNOWN",
                 "paper_cash_usd": "10000.0",
             }
             for k, v in defaults.items():
@@ -311,6 +433,58 @@ class Database:
             )
             conn.commit()
 
+    # --- Distributed cycle lock (prevents simultaneous CLI & dashboard cycles) ---
+    def acquire_lock(self, lock_name: str, owner_id: str, ttl_seconds: int = 120) -> bool:
+        now = datetime.now(timezone.utc)
+        expires = now + timedelta(seconds=ttl_seconds)
+        conn = self.connect()
+        try:
+            conn.isolation_level = None
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(
+                "SELECT owner_id, expires_at FROM distributed_locks WHERE lock_name = ?",
+                (lock_name,),
+            ).fetchone()
+            if row:
+                try:
+                    exp_dt = datetime.fromisoformat(row["expires_at"].replace("Z", "+00:00"))
+                    if exp_dt.tzinfo is None:
+                        exp_dt = exp_dt.replace(tzinfo=timezone.utc)
+                except Exception:
+                    exp_dt = now - timedelta(seconds=1)
+                if exp_dt > now and row["owner_id"] != owner_id:
+                    conn.execute("ROLLBACK")
+                    return False
+            conn.execute(
+                """
+                INSERT INTO distributed_locks(lock_name, owner_id, acquired_at, expires_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(lock_name) DO UPDATE SET
+                    owner_id=excluded.owner_id,
+                    acquired_at=excluded.acquired_at,
+                    expires_at=excluded.expires_at
+                """,
+                (lock_name, owner_id, now.isoformat(), expires.isoformat()),
+            )
+            conn.execute("COMMIT")
+            return True
+        except Exception:
+            try:
+                conn.execute("ROLLBACK")
+            except Exception:
+                pass
+            return False
+        finally:
+            conn.close()
+
+    def release_lock(self, lock_name: str, owner_id: str) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                "DELETE FROM distributed_locks WHERE lock_name = ? AND owner_id = ?",
+                (lock_name, owner_id),
+            )
+            conn.commit()
+
     # --- System state & events ---
     def get_state(self, key: str, default: str = "") -> str:
         with self.connect() as conn:
@@ -329,10 +503,24 @@ class Database:
             conn.commit()
 
     def increment_state_int(self, key: str, delta: int = 1) -> int:
-        current = int(self.get_state(key, "0") or "0")
-        updated = current + delta
-        self.set_state(key, str(updated))
-        return updated
+        conn = self.connect()
+        try:
+            conn.isolation_level = None
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT value FROM system_state WHERE key = ?", (key,)).fetchone()
+            current = int((row["value"] if row else "0") or "0")
+            updated = current + delta
+            conn.execute(
+                """
+                INSERT INTO system_state(key, value, updated_at) VALUES (?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at
+                """,
+                (key, str(updated), utc_now_iso()),
+            )
+            conn.execute("COMMIT")
+            return updated
+        finally:
+            conn.close()
 
     def get_all_state(self) -> dict[str, str]:
         with self.connect() as conn:
@@ -347,11 +535,16 @@ class Database:
             )
             conn.commit()
 
-    def list_events(self, limit: int = 50) -> list[dict[str, Any]]:
+    def list_events(self, limit: int = 50, category: Optional[str] = None) -> list[dict[str, Any]]:
+        sql = "SELECT * FROM system_events"
+        params: list[Any] = []
+        if category:
+            sql += " WHERE category = ?"
+            params.append(category)
+        sql += " ORDER BY id DESC LIMIT ?"
+        params.append(limit)
         with self.connect() as conn:
-            rows = conn.execute(
-                "SELECT * FROM system_events ORDER BY id DESC LIMIT ?", (limit,)
-            ).fetchall()
+            rows = conn.execute(sql, params).fetchall()
             return [
                 {
                     "id": r["id"],
@@ -381,23 +574,85 @@ class Database:
             )
             conn.commit()
 
+    # --- News source health & AI cache ---
+    def get_news_source_health(self, source_name: str) -> Optional[dict[str, Any]]:
+        with self.connect() as conn:
+            r = conn.execute("SELECT * FROM news_source_health WHERE source_name = ?", (source_name,)).fetchone()
+            return dict(r) if r else None
+
+    def upsert_news_source_health(
+        self,
+        source_name: str,
+        consecutive_failures: int,
+        last_status: str,
+        last_error: Optional[str] = None,
+        cooldown_until: Optional[str] = None,
+        last_success_at: Optional[str] = None,
+    ) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO news_source_health(
+                    source_name, consecutive_failures, last_status, last_error, cooldown_until, last_success_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(source_name) DO UPDATE SET
+                    consecutive_failures=excluded.consecutive_failures,
+                    last_status=excluded.last_status,
+                    last_error=excluded.last_error,
+                    cooldown_until=excluded.cooldown_until,
+                    last_success_at=COALESCE(excluded.last_success_at, news_source_health.last_success_at),
+                    updated_at=excluded.updated_at
+                """,
+                (source_name, consecutive_failures, last_status, last_error, cooldown_until, last_success_at, utc_now_iso()),
+            )
+            conn.commit()
+
+    def list_news_source_health(self) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute("SELECT * FROM news_source_health ORDER BY source_name ASC").fetchall()
+            return [dict(r) for r in rows]
+
+    def get_ai_cache(self, cache_key: str) -> Optional[dict[str, Any]]:
+        with self.connect() as conn:
+            r = conn.execute("SELECT model, response_json, created_at FROM ai_analysis_cache WHERE cache_key = ?", (cache_key,)).fetchone()
+            if not r:
+                return None
+            return {
+                "model": r["model"],
+                "response": json.loads(r["response_json"]),
+                "created_at": r["created_at"],
+            }
+
+    def set_ai_cache(self, cache_key: str, model: str, response: dict[str, Any]) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO ai_analysis_cache(cache_key, model, response_json, created_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (cache_key, model, json.dumps(response, ensure_ascii=False), utc_now_iso()),
+            )
+            conn.commit()
+
     # --- News ---
     def upsert_news_event(self, ev: NewsEvent) -> None:
         with self.connect() as conn:
             conn.execute(
                 """
                 INSERT INTO news_events(
-                    id, cluster_key, headline, what_happened, occurred_at, detected_at,
-                    confirmed, corroborating_sources_json, source_urls_json, highest_tier,
-                    categories_json, affected_assets_json, sentiment, expected_impact,
-                    impact_score, confidence, already_reacted, reaction_note,
+                    id, cluster_key, headline, what_happened, occurred_at, published_at, detected_at,
+                    confirmed, corroborating_sources_json, independent_origins_json, source_urls_json,
+                    highest_tier, categories_json, affected_assets_json, sentiment, expected_impact,
+                    impact_score, confidence, already_reacted, reaction_note, reaction_in_atrs,
                     opportunity_summary, ai_model_used
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(cluster_key) DO UPDATE SET
                     headline=excluded.headline,
                     what_happened=excluded.what_happened,
+                    published_at=excluded.published_at,
                     confirmed=excluded.confirmed,
                     corroborating_sources_json=excluded.corroborating_sources_json,
+                    independent_origins_json=excluded.independent_origins_json,
                     source_urls_json=excluded.source_urls_json,
                     highest_tier=excluded.highest_tier,
                     categories_json=excluded.categories_json,
@@ -408,6 +663,7 @@ class Database:
                     confidence=excluded.confidence,
                     already_reacted=excluded.already_reacted,
                     reaction_note=excluded.reaction_note,
+                    reaction_in_atrs=excluded.reaction_in_atrs,
                     opportunity_summary=excluded.opportunity_summary,
                     ai_model_used=excluded.ai_model_used
                 """,
@@ -417,9 +673,11 @@ class Database:
                     ev.headline,
                     ev.what_happened,
                     ev.occurred_at,
+                    ev.published_at,
                     ev.detected_at,
                     int(ev.confirmed),
                     json.dumps(ev.corroborating_sources, ensure_ascii=False),
+                    json.dumps(ev.independent_origins, ensure_ascii=False),
                     json.dumps(ev.source_urls, ensure_ascii=False),
                     ev.highest_tier,
                     json.dumps(ev.categories),
@@ -430,6 +688,7 @@ class Database:
                     ev.confidence,
                     int(ev.already_reacted),
                     ev.reaction_note,
+                    ev.reaction_in_atrs,
                     ev.opportunity_summary,
                     ev.ai_model_used,
                 ),
@@ -452,9 +711,11 @@ class Database:
                 headline=r["headline"],
                 what_happened=r["what_happened"],
                 occurred_at=r["occurred_at"],
+                published_at=r["published_at"] if "published_at" in r.keys() else None,
                 detected_at=r["detected_at"],
                 confirmed=bool(r["confirmed"]),
                 corroborating_sources=json.loads(r["corroborating_sources_json"]),
+                independent_origins=json.loads(r["independent_origins_json"] or "[]") if "independent_origins_json" in r.keys() else [],
                 source_urls=json.loads(r["source_urls_json"]),
                 highest_tier=r["highest_tier"],
                 categories=json.loads(r["categories_json"]),
@@ -465,6 +726,7 @@ class Database:
                 confidence=r["confidence"],
                 already_reacted=bool(r["already_reacted"]),
                 reaction_note=r["reaction_note"],
+                reaction_in_atrs=r["reaction_in_atrs"] if "reaction_in_atrs" in r.keys() else None,
                 opportunity_summary=r["opportunity_summary"],
                 ai_model_used=r["ai_model_used"],
             )
@@ -623,6 +885,36 @@ class Database:
             )
             conn.commit()
 
+    def get_signal(self, signal_id: str) -> Optional[TradeProposal]:
+        with self.connect() as conn:
+            r = conn.execute("SELECT * FROM trading_signals WHERE id = ?", (signal_id,)).fetchone()
+        if not r:
+            return None
+        return TradeProposal(
+            id=r["id"],
+            timestamp=r["timestamp"],
+            pair=r["pair"],
+            side=r["side"],
+            order_type=r["order_type"],
+            entry_price=r["entry_price"],
+            trade_size_quote=r["trade_size_quote"],
+            trade_size_base=r["trade_size_base"],
+            expected_target=r["expected_target"],
+            stop_loss=r["stop_loss"],
+            expected_fees=r["expected_fees"],
+            expected_risk_reward=r["expected_risk_reward"],
+            supporting_news=json.loads(r["supporting_news_json"]),
+            supporting_news_ids=json.loads(r["supporting_news_ids_json"]),
+            technical_confirmation=r["technical_confirmation"],
+            reason=r["reason"],
+            confidence_score=r["confidence_score"],
+            invalidation_conditions=json.loads(r["invalidation_conditions_json"]),
+            strategy_version=r["strategy_version"],
+            status=r["status"],
+            rejection_reasons=json.loads(r["rejection_reasons_json"]),
+            idempotency_key=r["idempotency_key"],
+        )
+
     def list_signals(self, limit: int = 40) -> list[TradeProposal]:
         with self.connect() as conn:
             rows = conn.execute("SELECT * FROM trading_signals ORDER BY timestamp DESC LIMIT ?", (limit,)).fetchall()
@@ -691,7 +983,7 @@ class Database:
             )
             conn.commit()
 
-    # --- Orders, Positions, Trades & Portfolio ---
+    # --- Orders, transitions & atomic idempotency reservation ---
     def save_order(self, order: OrderRecord) -> None:
         with self.connect() as conn:
             conn.execute(
@@ -699,9 +991,11 @@ class Database:
                 INSERT OR REPLACE INTO orders(
                     id, proposal_id, idempotency_key, mode, pair, side, order_type,
                     requested_price, requested_base_qty, requested_quote_amount,
-                    executed_price, executed_base_qty, fees_quote, slippage_pct, status,
-                    exchange_order_ref, error_message, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    executed_price, executed_base_qty, filled_quote_amount, remaining_base_qty,
+                    fees_quote, slippage_pct, status, lifecycle_state,
+                    preview_job_id, submit_job_id, reconcile_job_id,
+                    exchange_order_ref, is_simulated, error_message, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     order.id,
@@ -716,16 +1010,107 @@ class Database:
                     order.requested_quote_amount,
                     order.executed_price,
                     order.executed_base_qty,
+                    order.filled_quote_amount,
+                    order.remaining_base_qty,
                     order.fees_quote,
                     order.slippage_pct,
                     order.status,
+                    order.lifecycle_state,
+                    order.preview_job_id,
+                    order.submit_job_id,
+                    order.reconcile_job_id,
                     order.exchange_order_ref,
+                    int(order.is_simulated),
                     order.error_message,
                     order.created_at,
                     order.updated_at,
                 ),
             )
             conn.commit()
+
+    def reserve_order_atomic(self, order: OrderRecord) -> tuple[bool, OrderRecord]:
+        """Atomically insert an order guarded by unique idempotency_key inside BEGIN IMMEDIATE."""
+        conn = self.connect()
+        try:
+            conn.isolation_level = None
+            conn.execute("BEGIN IMMEDIATE")
+            existing = conn.execute(
+                "SELECT * FROM orders WHERE idempotency_key = ? LIMIT 1",
+                (order.idempotency_key,),
+            ).fetchone()
+            if existing:
+                conn.execute("ROLLBACK")
+                return False, _row_to_order(existing)
+            conn.execute(
+                """
+                INSERT INTO orders(
+                    id, proposal_id, idempotency_key, mode, pair, side, order_type,
+                    requested_price, requested_base_qty, requested_quote_amount,
+                    executed_price, executed_base_qty, filled_quote_amount, remaining_base_qty,
+                    fees_quote, slippage_pct, status, lifecycle_state,
+                    preview_job_id, submit_job_id, reconcile_job_id,
+                    exchange_order_ref, is_simulated, error_message, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    order.id,
+                    order.proposal_id,
+                    order.idempotency_key,
+                    order.mode,
+                    order.pair.upper(),
+                    order.side,
+                    order.order_type,
+                    order.requested_price,
+                    order.requested_base_qty,
+                    order.requested_quote_amount,
+                    order.executed_price,
+                    order.executed_base_qty,
+                    order.filled_quote_amount,
+                    order.remaining_base_qty if order.remaining_base_qty is not None else order.requested_base_qty,
+                    order.fees_quote,
+                    order.slippage_pct,
+                    order.status,
+                    order.lifecycle_state,
+                    order.preview_job_id,
+                    order.submit_job_id,
+                    order.reconcile_job_id,
+                    order.exchange_order_ref,
+                    int(order.is_simulated),
+                    order.error_message,
+                    order.created_at,
+                    order.updated_at,
+                ),
+            )
+            conn.execute("COMMIT")
+            return True, order
+        except sqlite3.IntegrityError:
+            try:
+                conn.execute("ROLLBACK")
+            except Exception:
+                pass
+            row = conn.execute("SELECT * FROM orders WHERE idempotency_key = ? LIMIT 1", (order.idempotency_key,)).fetchone()
+            return False, _row_to_order(row)
+        except Exception:
+            try:
+                conn.execute("ROLLBACK")
+            except Exception:
+                pass
+            raise
+        finally:
+            conn.close()
+
+    def get_order(self, order_id: str) -> Optional[OrderRecord]:
+        with self.connect() as conn:
+            r = conn.execute("SELECT * FROM orders WHERE id = ?", (order_id,)).fetchone()
+        return _row_to_order(r) if r else None
+
+    def find_order_by_idempotency_key(self, idempotency_key: str) -> Optional[OrderRecord]:
+        with self.connect() as conn:
+            r = conn.execute(
+                "SELECT * FROM orders WHERE idempotency_key = ? ORDER BY created_at DESC LIMIT 1",
+                (idempotency_key,),
+            ).fetchone()
+        return _row_to_order(r) if r else None
 
     def find_recent_order_by_key(self, idempotency_key: str, since_iso: str) -> Optional[OrderRecord]:
         with self.connect() as conn:
@@ -738,9 +1123,7 @@ class Database:
                 """,
                 (idempotency_key, since_iso),
             ).fetchone()
-        if not r:
-            return None
-        return OrderRecord(**dict(r))
+        return _row_to_order(r) if r else None
 
     def list_orders(self, limit: int = 50, mode: Optional[str] = None) -> list[OrderRecord]:
         sql = "SELECT * FROM orders"
@@ -752,8 +1135,119 @@ class Database:
         params.append(limit)
         with self.connect() as conn:
             rows = conn.execute(sql, params).fetchall()
-        return [OrderRecord(**dict(r)) for r in rows]
+        return [_row_to_order(r) for r in rows]
 
+    def list_in_flight_orders(self, mode: Optional[str] = None) -> list[OrderRecord]:
+        placeholders = ",".join("?" for _ in _IN_FLIGHT_STATES)
+        sql = f"SELECT * FROM orders WHERE lifecycle_state IN ({placeholders})"
+        params: list[Any] = list(_IN_FLIGHT_STATES)
+        if mode:
+            sql += " AND mode = ?"
+            params.append(mode)
+        sql += " ORDER BY created_at ASC"
+        with self.connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [_row_to_order(r) for r in rows]
+
+    def get_reserved_base_for_sell(self, pair: str, mode: str) -> float:
+        placeholders = ",".join("?" for _ in _IN_FLIGHT_STATES)
+        with self.connect() as conn:
+            row = conn.execute(
+                f"""
+                SELECT COALESCE(SUM(COALESCE(remaining_base_qty, requested_base_qty - COALESCE(executed_base_qty, 0.0))), 0.0) AS reserved
+                FROM orders
+                WHERE pair = ? AND mode = ? AND side = 'SELL'
+                  AND lifecycle_state IN ({placeholders})
+                  AND status NOT IN ('REJECTED', 'CANCELLED', 'BLOCKED', 'FILLED')
+                """,
+                (pair.upper(), mode, *_IN_FLIGHT_STATES),
+            ).fetchone()
+        return max(0.0, float(row["reserved"] if row else 0.0))
+
+    def get_reserved_quote_for_buy(self, mode: str) -> float:
+        placeholders = ",".join("?" for _ in _IN_FLIGHT_STATES)
+        with self.connect() as conn:
+            row = conn.execute(
+                f"""
+                SELECT COALESCE(SUM(MAX(0.0, requested_quote_amount - COALESCE(filled_quote_amount, 0.0))), 0.0) AS reserved
+                FROM orders
+                WHERE mode = ? AND side = 'BUY'
+                  AND lifecycle_state IN ({placeholders})
+                  AND status NOT IN ('REJECTED', 'CANCELLED', 'BLOCKED', 'FILLED')
+                """,
+                (mode, *_IN_FLIGHT_STATES),
+            ).fetchone()
+        return max(0.0, float(row["reserved"] if row else 0.0))
+
+    def list_pending_buy_pairs(self, mode: str) -> set[str]:
+        placeholders = ",".join("?" for _ in _IN_FLIGHT_STATES)
+        with self.connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT DISTINCT pair FROM orders
+                WHERE mode = ? AND side = 'BUY'
+                  AND lifecycle_state IN ({placeholders})
+                  AND status NOT IN ('REJECTED', 'CANCELLED', 'BLOCKED', 'FILLED')
+                """,
+                (mode, *_IN_FLIGHT_STATES),
+            ).fetchall()
+        return {str(r["pair"]).upper() for r in rows}
+
+    def record_order_transition(
+        self,
+        order_id: str,
+        to_state: str,
+        from_state: Optional[str] = None,
+        proposal_id: Optional[str] = None,
+        browser_job_id: Optional[str] = None,
+        evidence: Optional[dict[str, Any]] = None,
+        reason: str = "",
+    ) -> OrderTransitionRecord:
+        now = utc_now_iso()
+        with self.connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO order_state_transitions(
+                    order_id, proposal_id, from_state, to_state, browser_job_id, evidence_json, reason, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (order_id, proposal_id, from_state, to_state, browser_job_id, json.dumps(evidence or {}, ensure_ascii=False), reason, now),
+            )
+            conn.commit()
+            return OrderTransitionRecord(
+                id=cur.lastrowid,
+                order_id=order_id,
+                proposal_id=proposal_id,
+                from_state=from_state,
+                to_state=to_state,
+                browser_job_id=browser_job_id,
+                evidence=evidence or {},
+                reason=reason,
+                created_at=now,
+            )
+
+    def list_order_transitions(self, order_id: str) -> list[OrderTransitionRecord]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM order_state_transitions WHERE order_id = ? ORDER BY id ASC",
+                (order_id,),
+            ).fetchall()
+        return [
+            OrderTransitionRecord(
+                id=r["id"],
+                order_id=r["order_id"],
+                proposal_id=r["proposal_id"],
+                from_state=r["from_state"],
+                to_state=r["to_state"],
+                browser_job_id=r["browser_job_id"],
+                evidence=json.loads(r["evidence_json"] or "{}"),
+                reason=r["reason"],
+                created_at=r["created_at"],
+            )
+            for r in rows
+        ]
+
+    # --- Positions, Trades & Portfolio ---
     def upsert_position(self, pos: Position) -> None:
         with self.connect() as conn:
             if abs(pos.quantity_base) <= 1e-12:
@@ -840,8 +1334,9 @@ class Database:
         return [TradeRecord(**dict(r)) for r in rows]
 
     def get_realized_pnl_today(self, mode: str, day_prefix: str) -> float:
+        """Net realized PnL for UTC day prefix including all closed trade PnL and open-buy fees paid today."""
         with self.connect() as conn:
-            row = conn.execute(
+            closed_row = conn.execute(
                 """
                 SELECT COALESCE(SUM(pnl_quote), 0.0) AS total
                 FROM trades
@@ -849,7 +1344,27 @@ class Database:
                 """,
                 (mode, f"{day_prefix}%"),
             ).fetchone()
-        return float(row["total"] if row else 0.0)
+            buy_fee_row = conn.execute(
+                """
+                SELECT COALESCE(SUM(fees_quote), 0.0) AS fees
+                FROM trades
+                WHERE mode = ? AND side = 'BUY' AND opened_at LIKE ?
+                """,
+                (mode, f"{day_prefix}%"),
+            ).fetchone()
+        return float((closed_row["total"] if closed_row else 0.0) - (buy_fee_row["fees"] if buy_fee_row else 0.0))
+
+    def get_fees_today_utc(self, mode: str, day_prefix: str) -> float:
+        with self.connect() as conn:
+            row = conn.execute(
+                """
+                SELECT COALESCE(SUM(fees_quote), 0.0) AS fees
+                FROM orders
+                WHERE mode = ? AND created_at LIKE ? AND status IN ('FILLED', 'PARTIALLY_FILLED')
+                """,
+                (mode, f"{day_prefix}%"),
+            ).fetchone()
+        return float(row["fees"] if row else 0.0)
 
     def save_portfolio_snapshot(self, pf: PortfolioState) -> None:
         with self.connect() as conn:
@@ -858,8 +1373,8 @@ class Database:
                 INSERT INTO portfolio_snapshots(
                     mode, source, authenticated, cash_quote_usd, total_equity_usd,
                     total_exposure_usd, realized_pnl_today_usd, balances_json,
-                    positions_json, open_orders_json, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    detailed_balances_json, positions_json, open_orders_json, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     pf.mode,
@@ -870,6 +1385,7 @@ class Database:
                     pf.total_exposure_usd,
                     pf.realized_pnl_today_usd,
                     json.dumps(pf.balances),
+                    json.dumps([b.model_dump() for b in pf.detailed_balances]),
                     json.dumps([p.model_dump() for p in pf.positions]),
                     json.dumps(pf.open_orders),
                     pf.updated_at,
@@ -888,6 +1404,7 @@ class Database:
             r = conn.execute(sql, params).fetchone()
         if not r:
             return None
+        raw_detailed = r["detailed_balances_json"] if "detailed_balances_json" in r.keys() else "[]"
         return PortfolioState(
             mode=r["mode"],
             source=r["source"],
@@ -897,9 +1414,60 @@ class Database:
             total_exposure_usd=r["total_exposure_usd"],
             realized_pnl_today_usd=r["realized_pnl_today_usd"],
             balances=json.loads(r["balances_json"]),
+            detailed_balances=[AssetBalance(**b) for b in json.loads(raw_detailed or "[]")],
             positions=[Position(**p) for p in json.loads(r["positions_json"])],
             open_orders=json.loads(r["open_orders_json"]),
             updated_at=r["updated_at"],
+        )
+
+    # --- Reconciliation reports ---
+    def save_reconciliation_report(self, report: ReconciliationReport) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO reconciliation_reports(
+                    id, status, authenticated, session_expired, discrepancies_json,
+                    preserved_previous_snapshot, live_suspended, balances_count,
+                    open_orders_count, history_count, summary, details_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    report.id,
+                    report.status,
+                    int(report.authenticated),
+                    int(report.session_expired),
+                    json.dumps(report.discrepancies, ensure_ascii=False),
+                    int(report.preserved_previous_snapshot),
+                    int(report.live_suspended),
+                    report.balances_count,
+                    report.open_orders_count,
+                    report.history_count,
+                    report.summary,
+                    json.dumps(report.details, ensure_ascii=False),
+                    report.created_at,
+                ),
+            )
+            conn.commit()
+
+    def get_latest_reconciliation_report(self) -> Optional[ReconciliationReport]:
+        with self.connect() as conn:
+            r = conn.execute("SELECT * FROM reconciliation_reports ORDER BY created_at DESC LIMIT 1").fetchone()
+        if not r:
+            return None
+        return ReconciliationReport(
+            id=r["id"],
+            status=r["status"],
+            authenticated=bool(r["authenticated"]),
+            session_expired=bool(r["session_expired"]),
+            discrepancies=json.loads(r["discrepancies_json"]),
+            preserved_previous_snapshot=bool(r["preserved_previous_snapshot"]),
+            live_suspended=bool(r["live_suspended"]),
+            balances_count=r["balances_count"],
+            open_orders_count=r["open_orders_count"],
+            history_count=r["history_count"],
+            summary=r["summary"],
+            details=json.loads(r["details_json"] or "{}"),
+            created_at=r["created_at"],
         )
 
     # --- Evaluations & strategy versions ---
@@ -984,13 +1552,16 @@ class Database:
             conn.execute(
                 """
                 INSERT OR REPLACE INTO browser_jobs(
-                    id, job_type, pair, payload_json, script_path, status, result_json, error, created_at, completed_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    id, job_type, pair, proposal_id, order_id, payload_json, script_path,
+                    status, result_json, error, created_at, completed_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     job.id,
                     job.job_type,
                     job.pair,
+                    job.proposal_id,
+                    job.order_id,
                     json.dumps(job.payload),
                     job.script_path,
                     job.status,
@@ -1011,6 +1582,8 @@ class Database:
             id=r["id"],
             job_type=r["job_type"],
             pair=r["pair"],
+            proposal_id=r["proposal_id"] if "proposal_id" in r.keys() else None,
+            order_id=r["order_id"] if "order_id" in r.keys() else None,
             payload=json.loads(r["payload_json"]),
             script_path=r["script_path"],
             status=r["status"],
@@ -1028,6 +1601,8 @@ class Database:
                 id=r["id"],
                 job_type=r["job_type"],
                 pair=r["pair"],
+                proposal_id=r["proposal_id"] if "proposal_id" in r.keys() else None,
+                order_id=r["order_id"] if "order_id" in r.keys() else None,
                 payload=json.loads(r["payload_json"]),
                 script_path=r["script_path"],
                 status=r["status"],

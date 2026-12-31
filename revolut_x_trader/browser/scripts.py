@@ -44,6 +44,12 @@ async function safeText(loc) {
     return (await loc.first().innerText({ timeout: 3000 })).replace(/\s+/g, " ").trim();
   } catch (_) { return ""; }
 }
+async function safeRows(loc, limit = 40) {
+  try {
+    const texts = await loc.allInnerTexts();
+    return texts.map(t => t.replace(/\s+/g, " ").trim()).filter(Boolean).slice(0, limit);
+  } catch (_) { return []; }
+}
 async function readLandmarksAndAuth() {
   const [
     pairBtnCount,
@@ -78,13 +84,46 @@ async function readLandmarksAndAuth() {
     quote_currency_input: quoteInputCount > 0,
     base_currency_input: baseInputCount > 0,
   };
-  const authenticated = loginBtnCount === 0 && signupBtnCount === 0 && availCount > 0;
-  return { landmarks, authenticated, login_visible: loginBtnCount > 0 };
+  const currentUrl = page.url().toLowerCase();
+  const redirectedToAuth = currentUrl.includes('/login') || currentUrl.includes('/sign-in');
+  const authenticated = !redirectedToAuth && loginBtnCount === 0 && signupBtnCount === 0 && availCount > 0;
+  const session_expired = redirectedToAuth || loginBtnCount > 0;
+  return { landmarks, authenticated, session_expired, login_visible: loginBtnCount > 0 };
+}
+async function findLimitPriceInput(form) {
+  const explicit = form.getByLabel('Limit price', { exact: true });
+  if (await safeCount(explicit) === 1) return explicit.first();
+  const boxes = form.getByRole('textbox');
+  const n = await safeCount(boxes);
+  const candidates = [];
+  for (let i = 0; i < n; i++) {
+    const b = boxes.nth(i);
+    const lbl = (await b.getAttribute('aria-label').catch(() => '') || '').trim().toLowerCase();
+    if (lbl === 'quote currency' || lbl === 'base currency') continue;
+    candidates.push(b);
+  }
+  return candidates.length === 1 ? candidates[0] : null;
+}
+async function selectAndVerifyOrderForm(sideTitle, typeTitle) {
+  const form = page.getByRole('region', { name: 'Order form' });
+  const sideTab = form.getByRole('tablist', { name: 'Order sides' }).getByRole('tab', { name: sideTitle, exact: true });
+  const typeTab = form.getByRole('tablist', { name: 'Order types' }).getByRole('tab', { name: typeTitle, exact: true });
+  await sideTab.click();
+  await typeTab.click();
+  await page.waitForTimeout(350);
+  const [sideSel, typeSel] = await Promise.all([
+    sideTab.getAttribute('aria-selected').catch(() => ''),
+    typeTab.getAttribute('aria-selected').catch(() => ''),
+  ]);
+  if (sideSel !== 'true' || typeSel !== 'true') {
+    return { ok: false, error: 'Failed to verify selected tabs: side=' + sideSel + ', type=' + typeSel, form };
+  }
+  return { ok: true, form };
 }
 async function readSinglePairData(expectedPair) {
   const pairBtnText = await safeText(page.getByRole('button', { name: 'Currency pair selector' }));
   const [
-    { landmarks, authenticated, login_visible },
+    { landmarks, authenticated, session_expired, login_visible },
     tickerHeadingText,
     availableText,
     spreadText,
@@ -101,10 +140,10 @@ async function readSinglePairData(expectedPair) {
     safeText(page.getByText(/%\s*spread/i)),
     safeText(page.getByText(/Bid\s*\d+(\.\d+)?%/i)),
     safeText(page.locator('main').first()),
-    page.getByRole('tablist', { name: 'Order sides' }).getByRole('tab', { name: 'Buy' }).getAttribute('aria-selected').catch(() => ''),
-    page.getByRole('tablist', { name: 'Order sides' }).getByRole('tab', { name: 'Sell' }).getAttribute('aria-selected').catch(() => ''),
-    page.getByRole('tablist', { name: 'Order types' }).getByRole('tab', { name: 'Market' }).getAttribute('aria-selected').catch(() => ''),
-    page.getByRole('tablist', { name: 'Order types' }).getByRole('tab', { name: 'Limit' }).getAttribute('aria-selected').catch(() => ''),
+    page.getByRole('tablist', { name: 'Order sides' }).getByRole('tab', { name: 'Buy', exact: true }).getAttribute('aria-selected').catch(() => ''),
+    page.getByRole('tablist', { name: 'Order sides' }).getByRole('tab', { name: 'Sell', exact: true }).getAttribute('aria-selected').catch(() => ''),
+    page.getByRole('tablist', { name: 'Order types' }).getByRole('tab', { name: 'Market', exact: true }).getAttribute('aria-selected').catch(() => ''),
+    page.getByRole('tablist', { name: 'Order types' }).getByRole('tab', { name: 'Limit', exact: true }).getAttribute('aria-selected').catch(() => ''),
   ]);
   const obBody = await page.getByText(/Price \(/i).locator('..').locator('..').innerText({ timeout: 2500 }).catch(() => '');
   return {
@@ -114,6 +153,7 @@ async function readSinglePairData(expectedPair) {
     url: page.url(),
     timestamp: new Date().toISOString(),
     authenticated,
+    session_expired,
     login_visible,
     landmarks,
     ticker_heading_text: tickerHeadingText,
@@ -210,40 +250,52 @@ def compile_portfolio_and_orders_script() -> str:
         _common_helpers_js()
         + """
 const health = await readLandmarksAndAuth();
-if (!health.authenticated) {
+const availableText = await safeText(page.getByRole('group', { name: 'Available' }));
+if (!health.authenticated || health.session_expired) {
   return {
     job_type: 'portfolio_sync',
     authenticated: false,
-    reason: 'Session is unauthenticated. User must log in manually in Antigravity browser pane.',
+    session_expired: health.session_expired,
+    reason: 'Session is unauthenticated or expired. User must log in manually in Antigravity browser pane.',
     landmarks: health.landmarks,
-    available_text: await safeText(page.getByRole('group', { name: 'Available' })),
-    open_orders: [],
-    order_history: [],
-    balances_text: '',
+    available_text: availableText,
+    balances_rows: [],
+    open_order_rows: [],
+    order_history_rows: [],
     timestamp: new Date().toISOString(),
   };
 }
-const openOrdersTab = page.getByRole('tab', { name: /Open orders|Active orders/i });
-const historyTab = page.getByRole('tab', { name: /Order history|Trade history|Filled orders/i });
-let openOrdersText = '';
-let historyText = '';
+const balancesTab = page.getByRole('tab', { name: /^(Balances|Assets|Portfolio)$/i });
+const openOrdersTab = page.getByRole('tab', { name: /^(Open orders|Active orders)$/i });
+const historyTab = page.getByRole('tab', { name: /^(Order history|Trade history|Filled orders)$/i });
+
+let balancesRows = [];
+let openOrderRows = [];
+let orderHistoryRows = [];
+if (await safeCount(balancesTab) > 0) {
+  await balancesTab.first().click();
+  await page.waitForTimeout(500);
+  balancesRows = await safeRows(page.getByRole('row'), 50);
+}
 if (await safeCount(openOrdersTab) > 0) {
   await openOrdersTab.first().click();
   await page.waitForTimeout(500);
-  openOrdersText = await safeText(page.locator('main').first());
+  openOrderRows = await safeRows(page.getByRole('row'), 50);
 }
 if (await safeCount(historyTab) > 0) {
   await historyTab.first().click();
   await page.waitForTimeout(500);
-  historyText = await safeText(page.locator('main').first());
+  orderHistoryRows = await safeRows(page.getByRole('row'), 50);
 }
 return {
   job_type: 'portfolio_sync',
   authenticated: true,
+  session_expired: false,
   landmarks: health.landmarks,
-  available_text: await safeText(page.getByRole('group', { name: 'Available' })),
-  open_orders_text: openOrdersText.slice(0, 3000),
-  order_history_text: historyText.slice(0, 3000),
+  available_text: availableText,
+  balances_rows: balancesRows,
+  open_order_rows: openOrderRows,
+  order_history_rows: orderHistoryRows,
   timestamp: new Date().toISOString(),
 };
 """
@@ -276,6 +328,9 @@ if (!page.url().toUpperCase().includes('/TRADE/{pair_u}')) {{
   await page.waitForTimeout(1600);
 }}
 const health = await readLandmarksAndAuth();
+if (health.session_expired) {{
+  return {{ job_type: 'prepare_order', ok: false, session_expired: true, error: 'Session expired', landmarks: health.landmarks }};
+}}
 const pairText = await safeText(page.getByRole('button', {{ name: 'Currency pair selector' }}));
 if (!pairText.toUpperCase().includes({json.dumps(pair_u)})) {{
   return {{
@@ -286,20 +341,30 @@ if (!pairText.toUpperCase().includes({json.dumps(pair_u)})) {{
   }};
 }}
 
-await page.getByRole('tablist', {{ name: 'Order sides' }}).getByRole('tab', {{ name: {json.dumps(side_title)} }}).click();
-await page.getByRole('tablist', {{ name: 'Order types' }}).getByRole('tab', {{ name: {json.dumps(type_title)} }}).click();
-await page.waitForTimeout(400);
+const sel = await selectAndVerifyOrderForm({json.dumps(side_title)}, {json.dumps(type_title)});
+if (!sel.ok) {{
+  return {{ job_type: 'prepare_order', ok: false, error: sel.error, landmarks: health.landmarks }};
+}}
+const form = sel.form;
 
-const quoteInput = page.getByLabel('Quote currency');
-const baseInput = page.getByLabel('Base currency');
-
-let filledField = 'none';
+let limitPriceInputValue = '';
 if ({json.dumps(limit_price)} !== null && {json.dumps(type_title)} === 'Limit') {{
-  const limitInput = page.getByLabel(/Limit price|Price/i).first();
-  if (await safeCount(limitInput) > 0 && !(await limitInput.isDisabled().catch(() => true))) {{
+  const limitInput = await findLimitPriceInput(form);
+  if (!limitInput) {{
+    return {{ job_type: 'prepare_order', ok: false, error: 'Limit price input missing or ambiguous', landmarks: health.landmarks }};
+  }}
+  if (!(await limitInput.isDisabled().catch(() => true))) {{
     await limitInput.fill(String({json.dumps(limit_price)}));
   }}
+  limitPriceInputValue = await limitInput.inputValue().catch(() => '');
+}} else if ({json.dumps(type_title)} === 'Limit') {{
+  const limitInput = await findLimitPriceInput(form);
+  if (limitInput) limitPriceInputValue = await limitInput.inputValue().catch(() => '');
 }}
+
+const quoteInput = form.getByLabel('Quote currency');
+const baseInput = form.getByLabel('Base currency');
+let filledField = 'none';
 if ({json.dumps(quote_amount)} !== null && await safeCount(quoteInput) > 0 && !(await quoteInput.isDisabled().catch(() => true))) {{
   await quoteInput.fill(String({json.dumps(quote_amount)}));
   filledField = 'quote_currency';
@@ -309,20 +374,19 @@ if ({json.dumps(quote_amount)} !== null && await safeCount(quoteInput) > 0 && !(
 }}
 await page.waitForTimeout(500);
 
-const [quantityText, referencePriceText, limitPriceVal, executionText, tifText, amountText, feeText, availableText, errorBanner] = await Promise.all([
-  safeText(page.getByRole('group', {{ name: 'Quantity' }})),
-  safeText(page.getByRole('group', {{ name: 'Reference price' }})),
-  page.getByLabel(/Limit price|Price/i).first().inputValue().catch(() => ''),
-  safeText(page.getByRole('group', {{ name: 'Execution' }})),
-  safeText(page.getByRole('group', {{ name: 'Time in force' }})),
-  safeText(page.getByRole('group', {{ name: 'Amount' }})),
-  safeText(page.getByRole('group', {{ name: /Fee|Est\\. fee|Estimated fee/i }})),
-  safeText(page.getByRole('group', {{ name: 'Available' }})),
+const [quantityText, referencePriceText, executionText, tifText, amountText, feeText, availableText, errorBanner] = await Promise.all([
+  safeText(form.getByRole('group', {{ name: 'Quantity' }})),
+  safeText(form.getByRole('group', {{ name: 'Reference price' }})),
+  safeText(form.getByRole('group', {{ name: 'Execution' }})),
+  safeText(form.getByRole('group', {{ name: 'Time in force' }})),
+  safeText(form.getByRole('group', {{ name: 'Amount' }})),
+  safeText(form.getByRole('group', {{ name: /Fee|Est\\. fee|Estimated fee|Maker fee|Taker fee/i }})),
+  safeText(form.getByRole('group', {{ name: 'Available' }})),
   safeText(page.getByRole('alert')),
 ]);
 
 // IMPORTANT: Preview only. NEVER clicks submit/login/buy/sell confirmation CTA.
-const regionButtons = await page.getByRole('region', {{ name: 'Order form' }}).getByRole('button').allInnerTexts().catch(() => []);
+const regionButtons = await form.getByRole('button').allInnerTexts().catch(() => []);
 const ctaCandidate = regionButtons.find(t => /^(buy|sell|place|confirm|start trading)/i.test(t.trim())) || '';
 
 return {{
@@ -335,10 +399,11 @@ return {{
   order_type: {json.dumps(type_title.lower())},
   filled_field: filledField,
   authenticated: health.authenticated,
+  session_expired: health.session_expired,
   landmarks: health.landmarks,
   preview: {{
     quantity_text: quantityText,
-    reference_price_text: referencePriceText || limitPriceVal,
+    reference_price_text: referencePriceText || limitPriceInputValue,
     execution_text: executionText,
     time_in_force_text: tifText,
     amount_text: amountText,
@@ -347,6 +412,7 @@ return {{
     error_banner: errorBanner,
     submit_button_label: ctaCandidate,
     authenticated: health.authenticated,
+    session_expired: health.session_expired,
     captured_at: new Date().toISOString(),
   }},
 }};
@@ -368,9 +434,9 @@ def compile_submit_and_verify_order_script(
 ) -> str:
     """LIVE-only execution script.
 
-    Verifies exact pair, authenticated session, absence of UI drift, absence of error alerts,
-    and clicks ONLY the matched order-form submit button (never withdraw/send/transfer/login).
-    Then checks Open orders / Order history for actual execution status.
+    Verifies exact pair, authenticated session, absence of UI drift, verified side/type tabs,
+    absence of error alerts, slippage bound, and clicks ONLY the matched order-form submit button
+    (never withdraw/send/transfer/login). Returns structured Open orders & Order history rows.
     """
     pair_u = pair.upper().strip()
     side_title = "Buy" if side.upper() == "BUY" else "Sell"
@@ -387,8 +453,8 @@ if (!page.url().toUpperCase().includes('/TRADE/{pair_u}')) {{
   await page.waitForTimeout(1600);
 }}
 const health = await readLandmarksAndAuth();
-if (!health.authenticated) {{
-  return {{ job_type: 'submit_and_verify', ok: false, status: 'BLOCKED', error: 'Not authenticated' }};
+if (!health.authenticated || health.session_expired) {{
+  return {{ job_type: 'submit_and_verify', ok: false, status: 'BLOCKED', session_expired: health.session_expired, error: 'Not authenticated' }};
 }}
 const missing = Object.entries(health.landmarks).filter(([, v]) => !v).map(([k]) => k);
 if (missing.length > 0) {{
@@ -398,28 +464,39 @@ const pairText = await safeText(page.getByRole('button', {{ name: 'Currency pair
 if (!pairText.toUpperCase().includes({json.dumps(pair_u)})) {{
   return {{ job_type: 'submit_and_verify', ok: false, status: 'BLOCKED', error: 'Pair mismatch: ' + pairText }};
 }}
-await page.getByRole('tablist', {{ name: 'Order sides' }}).getByRole('tab', {{ name: {json.dumps(side_title)} }}).click();
-await page.getByRole('tablist', {{ name: 'Order types' }}).getByRole('tab', {{ name: {json.dumps(type_title)} }}).click();
-await page.waitForTimeout(400);
 
-if ({json.dumps(limit_price)} !== null && {json.dumps(type_title)} === 'Limit') {{
-  const limitInput = page.getByLabel(/Limit price|Price/i).first();
-  await limitInput.fill(String({json.dumps(limit_price)}));
+const sel = await selectAndVerifyOrderForm({json.dumps(side_title)}, {json.dumps(type_title)});
+if (!sel.ok) {{
+  return {{ job_type: 'submit_and_verify', ok: false, status: 'BLOCKED', error: sel.error }};
 }}
-const quoteInput = page.getByLabel('Quote currency');
+const form = sel.form;
+
+let limitVal = '';
+if ({json.dumps(limit_price)} !== null && {json.dumps(type_title)} === 'Limit') {{
+  const limitInput = await findLimitPriceInput(form);
+  if (!limitInput) {{
+    return {{ job_type: 'submit_and_verify', ok: false, status: 'BLOCKED', error: 'Limit price input missing or ambiguous' }};
+  }}
+  await limitInput.fill(String({json.dumps(limit_price)}));
+  limitVal = await limitInput.inputValue().catch(() => '');
+}}
+const quoteInput = form.getByLabel('Quote currency');
 await quoteInput.fill(String({json.dumps(expected_quote_amount)}));
 await page.waitForTimeout(600);
 
-const [qtyText, refPriceText, amountText, errorBanner] = await Promise.all([
-  safeText(page.getByRole('group', {{ name: 'Quantity' }})),
-  safeText(page.getByRole('group', {{ name: 'Reference price' }})),
-  safeText(page.getByRole('group', {{ name: 'Amount' }})),
+const [qtyText, refPriceText, amountText, feeText, errorBanner] = await Promise.all([
+  safeText(form.getByRole('group', {{ name: 'Quantity' }})),
+  safeText(form.getByRole('group', {{ name: 'Reference price' }})),
+  safeText(form.getByRole('group', {{ name: 'Amount' }})),
+  safeText(form.getByRole('group', {{ name: /Fee|Est\\. fee|Estimated fee|Maker fee|Taker fee/i }})),
   safeText(page.getByRole('alert')),
 ]);
 if (errorBanner) {{
   return {{ job_type: 'submit_and_verify', ok: false, status: 'REJECTED', error: 'Form error: ' + errorBanner }};
 }}
-const parsedRef = parseFloat((refPriceText.replace(/,/g, '').match(/\\d+(\\.\\d+)?/) || ['0'])[0]);
+const priceSource = refPriceText || limitVal;
+const priceMatch = priceSource.replace(/,/g, '').match(/\\d+(\\.\\d+)?/);
+const parsedRef = priceMatch ? parseFloat(priceMatch[0]) : 0;
 const expectedRef = {json.dumps(expected_reference_price)};
 if (parsedRef > 0 && expectedRef > 0) {{
   const slipPct = Math.abs(parsedRef - expectedRef) / expectedRef * 100;
@@ -428,7 +505,6 @@ if (parsedRef > 0 && expectedRef > 0) {{
   }}
 }}
 
-const form = page.getByRole('region', {{ name: 'Order form' }});
 const forbiddenRe = /(withdraw|send|transfer|sign up|log in|start trading)/i;
 const targetRe = new RegExp('^(' + {json.dumps(side_title)} + '|place ' + {json.dumps(side_title)} + '|confirm ' + {json.dumps(side_title)} + ')', 'i');
 const btns = form.getByRole('button');
@@ -451,7 +527,6 @@ if (matchedIdx < 0) {{
 await btns.nth(matchedIdx).click();
 await page.waitForTimeout(1000);
 
-// Handle optional secondary confirmation dialog if present
 const confirmBtn = page.getByRole('dialog').getByRole('button', {{ name: targetRe }});
 if (await safeCount(confirmBtn) > 0) {{
   const confirmLabel = (await confirmBtn.first().innerText().catch(() => '')).trim();
@@ -461,19 +536,19 @@ if (await safeCount(confirmBtn) > 0) {{
   }}
 }}
 
-const openTab = page.getByRole('tab', {{ name: /Open orders|Active orders/i }});
-const histTab = page.getByRole('tab', {{ name: /Order history|Trade history|Filled orders/i }});
-let openText = '';
-let histText = '';
+const openTab = page.getByRole('tab', {{ name: /^(Open orders|Active orders)$/i }});
+const histTab = page.getByRole('tab', {{ name: /^(Order history|Trade history|Filled orders)$/i }});
+let openOrderRows = [];
+let orderHistoryRows = [];
 if (await safeCount(openTab) > 0) {{
   await openTab.first().click();
   await page.waitForTimeout(600);
-  openText = await safeText(page.locator('main').first());
+  openOrderRows = await safeRows(page.getByRole('row'), 30);
 }}
 if (await safeCount(histTab) > 0) {{
   await histTab.first().click();
   await page.waitForTimeout(600);
-  histText = await safeText(page.locator('main').first());
+  orderHistoryRows = await safeRows(page.getByRole('row'), 30);
 }}
 
 return {{
@@ -483,9 +558,9 @@ return {{
   clicked_button: matchedLabel,
   pair: {json.dumps(pair_u)},
   side: {json.dumps(side_title.upper())},
-  preview: {{ quantity_text: qtyText, reference_price_text: refPriceText, amount_text: amountText }},
-  open_orders_text: openText.slice(0, 2500),
-  order_history_text: histText.slice(0, 2500),
+  preview: {{ quantity_text: qtyText, reference_price_text: priceSource, amount_text: amountText, fee_text: feeText }},
+  open_order_rows: openOrderRows,
+  order_history_rows: orderHistoryRows,
   verified_at: new Date().toISOString(),
 }};
 """
@@ -500,22 +575,22 @@ def compile_reconcile_timeout_script(pair: str, side: str, expected_quote_amount
         _common_helpers_js()
         + f"""
 const health = await readLandmarksAndAuth();
-if (!health.authenticated) {{
-  return {{ job_type: 'reconcile_timeout', ok: false, error: 'Not authenticated' }};
+if (!health.authenticated || health.session_expired) {{
+  return {{ job_type: 'reconcile_timeout', ok: false, session_expired: health.session_expired, error: 'Not authenticated' }};
 }}
-let openText = '';
-let histText = '';
-const openTab = page.getByRole('tab', {{ name: /Open orders|Active orders/i }});
-const histTab = page.getByRole('tab', {{ name: /Order history|Trade history|Filled orders/i }});
+let openOrderRows = [];
+let orderHistoryRows = [];
+const openTab = page.getByRole('tab', {{ name: /^(Open orders|Active orders)$/i }});
+const histTab = page.getByRole('tab', {{ name: /^(Order history|Trade history|Filled orders)$/i }});
 if (await safeCount(openTab) > 0) {{
   await openTab.first().click();
   await page.waitForTimeout(600);
-  openText = await safeText(page.locator('main').first());
+  openOrderRows = await safeRows(page.getByRole('row'), 50);
 }}
 if (await safeCount(histTab) > 0) {{
   await histTab.first().click();
   await page.waitForTimeout(600);
-  histText = await safeText(page.locator('main').first());
+  orderHistoryRows = await safeRows(page.getByRole('row'), 50);
 }}
 return {{
   job_type: 'reconcile_timeout',
@@ -523,8 +598,8 @@ return {{
   pair: {json.dumps(pair.upper())},
   side: {json.dumps(side.upper())},
   expected_quote_amount: {json.dumps(expected_quote_amount)},
-  open_orders_text: openText.slice(0, 3000),
-  order_history_text: histText.slice(0, 3000),
+  open_order_rows: openOrderRows,
+  order_history_rows: orderHistoryRows,
   checked_at: new Date().toISOString(),
 }};
 """

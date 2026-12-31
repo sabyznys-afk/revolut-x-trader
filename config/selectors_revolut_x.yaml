@@ -1,8 +1,8 @@
 # Verified semantic ARIA selectors for Revolut X web interface
-# Source: Live read-only DOM audit on https://exchange.revolut.com/trade/BTC-USD
+# Source: Live read-only DOM audit on https://exchange.revolut.com/trade/{pair}
 # NOTE: Dynamic React IDs (e.g. :r13:, :r14:) are intentionally excluded.
 
-version: "2026-12-31.1"
+version: "2026-12-31.2"
 base_url: "https://exchange.revolut.com"
 
 auth:
@@ -13,6 +13,10 @@ auth:
     role: "button"
     name: "Sign up"
   unauthenticated_cta_text: "Start trading"
+  session_expired_url_patterns:
+    - "/login"
+    - "/sign-in"
+    - "/home"
 
 navigation:
   pair_selector_button:
@@ -64,6 +68,9 @@ portfolio:
     - "Balances"
     - "Assets"
     - "Portfolio"
+  row_roles:
+    - "row"
+    - "listitem"
 
 order_form:
   region_name: "Order form"
@@ -86,9 +93,14 @@ order_form:
     limit_price_labels:
       - "Limit price"
       - "Price"
+    # On Limit tab, verified 2026-12-31: 3 textboxes exist inside Order form:
+    # Quote currency, Base currency, and the unlabeled Limit price textbox ($0.7364).
     amount_slider:
       role: "slider"
       name: "Amount"
+  limit_groups:
+    execution: { role: "group", name: "Execution" }
+    time_in_force: { role: "group", name: "Time in force" }
   tp_sl_group:
     role: "group"
     name: "TP/SL"
@@ -101,6 +113,8 @@ order_form:
       - "Est. fee"
       - "Estimated fee"
       - "Fees"
+      - "Maker fee"
+      - "Taker fee"
   submit_button_patterns:
     buy: "(?i)^(buy|place buy|confirm buy|submit)"
     sell: "(?i)^(sell|place sell|confirm sell|submit)"

@@ -47,7 +47,8 @@ This guide gives an independent AI reviewer (or human engineer) full context on 
 | `revolut_x_trader/dashboard/app.py` | FastAPI API & server (`127.0.0.1:8787`). |
 | `revolut_x_trader/dashboard/templates/index.html` | Single-page 6-panel dashboard with Emergency STOP button. |
 | `revolut_x_trader/cli.py`, `run_bot.py`, `run_dashboard.py` | CLI and dashboard entry points. |
-| `tests/test_*.py` | 17 automated unit/integration tests (all passing). |
+| `tests/test_*.py` | Automated unit/integration tests + `tests/fixtures/revolut_x_fixtures.json` covering lifecycle, reconciliation, spot SELL, concurrency, parsers, HTTP 429, Ollama recovery, conflicts, paper partial fills, walk-forward backtest, and dashboard locks. |
+| `.github/workflows/ci.yml` | GitHub Actions CI running `compileall`, `ruff`, `mypy`, forbidden `webview_browser` API check, and `pytest`. |
 
 ---
 

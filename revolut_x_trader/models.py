@@ -13,6 +13,36 @@ def new_id(prefix: str) -> str:
     return f"{prefix}_{uuid4().hex[:12]}"
 
 
+OrderLifecycleState = Literal[
+    "PROPOSED",
+    "RISK_APPROVED",
+    "PREVIEW_PENDING",
+    "PREVIEW_VALIDATED",
+    "SUBMISSION_PENDING",
+    "SUBMITTED",
+    "OPEN",
+    "PARTIALLY_FILLED",
+    "FILLED",
+    "REJECTED",
+    "CANCELLED",
+    "TIMEOUT_UNRECONCILED",
+    "RECONCILED",
+    "BLOCKED",
+]
+
+OrderStatus = Literal[
+    "PREPARED",
+    "SUBMITTED",
+    "OPEN",
+    "PARTIALLY_FILLED",
+    "FILLED",
+    "CANCELLED",
+    "REJECTED",
+    "TIMEOUT_UNRECONCILED",
+    "BLOCKED",
+]
+
+
 class OrderBookLevel(BaseModel):
     price: float
     value_quote: Optional[float] = None
@@ -64,6 +94,9 @@ class NewsItem(BaseModel):
     summary: str = ""
     url: str
     published_at: str = Field(default_factory=utc_now_iso)
+    occurred_at: Optional[str] = None
+    origin_attribution: Optional[str] = None
+    is_correction: bool = False
     categories: list[str] = Field(default_factory=list)
 
 
@@ -73,9 +106,11 @@ class NewsEvent(BaseModel):
     headline: str
     what_happened: str
     occurred_at: str
+    published_at: Optional[str] = None
     detected_at: str = Field(default_factory=utc_now_iso)
     confirmed: bool = False
     corroborating_sources: list[str] = Field(default_factory=list)
+    independent_origins: list[str] = Field(default_factory=list)
     source_urls: list[str] = Field(default_factory=list)
     highest_tier: Literal["official", "wire", "crypto_institutional"] = "wire"
     categories: list[str] = Field(default_factory=list)
@@ -86,6 +121,7 @@ class NewsEvent(BaseModel):
     confidence: float = 0.5
     already_reacted: bool = False
     reaction_note: str = ""
+    reaction_in_atrs: Optional[float] = None
     opportunity_summary: str = ""
     ai_model_used: str = "deterministic"
 
@@ -112,6 +148,11 @@ class TechnicalAnalysis(BaseModel):
     spread_pct: Optional[float] = None
     order_book_imbalance: Optional[float] = None  # -1 (ask heavy) .. +1 (bid heavy)
     trend: Literal["BULLISH", "BEARISH", "NEUTRAL"] = "NEUTRAL"
+    strategy_mode: Literal["TREND_FOLLOWING", "MEAN_REVERSION", "NO_TRADE_CONFLICT"] = "TREND_FOLLOWING"
+    trend_score: float = 0.0
+    momentum_score: float = 0.0
+    mean_reversion_state: Literal["OVERSOLD", "OVERBOUGHT", "NEUTRAL"] = "NEUTRAL"
+    conflicts: list[str] = Field(default_factory=list)
     technical_score: float = 0.0  # -1.0 .. +1.0
     technical_confirmed: bool = False
     confirmation_notes: list[str] = Field(default_factory=list)
@@ -146,7 +187,19 @@ class TradeProposal(BaseModel):
     confidence_score: float
     invalidation_conditions: list[str] = Field(default_factory=list)
     strategy_version: str = "v1.0.0"
-    status: Literal["PROPOSED", "APPROVED", "REJECTED", "EXECUTED", "SKIPPED"] = "PROPOSED"
+    status: Literal[
+        "PROPOSED",
+        "RISK_APPROVED",
+        "PREVIEW_PENDING",
+        "PREVIEW_VALIDATED",
+        "SUBMISSION_PENDING",
+        "SUBMITTED",
+        "APPROVED",
+        "REJECTED",
+        "EXECUTED",
+        "SKIPPED",
+        "RECONCILED",
+    ] = "PROPOSED"
     rejection_reasons: list[str] = Field(default_factory=list)
     idempotency_key: str = ""
 
@@ -161,7 +214,10 @@ class OrderPreview(BaseModel):
     estimated_fee_quote: float = 0.0
     available_balance_quote: Optional[float] = None
     available_balance_base: Optional[float] = None
+    execution_mode: Optional[str] = None
+    time_in_force: Optional[str] = None
     authenticated: bool = False
+    session_expired: bool = False
     submit_button_label: Optional[str] = None
     error_banner: Optional[str] = None
     captured_at: str = Field(default_factory=utc_now_iso)
@@ -186,23 +242,79 @@ class OrderRecord(BaseModel):
     requested_quote_amount: float
     executed_price: Optional[float] = None
     executed_base_qty: Optional[float] = None
+    filled_quote_amount: float = 0.0
+    remaining_base_qty: Optional[float] = None
     fees_quote: float = 0.0
     slippage_pct: float = 0.0
+    status: OrderStatus = "PREPARED"
+    lifecycle_state: OrderLifecycleState = "PROPOSED"
+    preview_job_id: Optional[str] = None
+    submit_job_id: Optional[str] = None
+    reconcile_job_id: Optional[str] = None
+    exchange_order_ref: Optional[str] = None
+    is_simulated: bool = False
+    error_message: Optional[str] = None
+    created_at: str = Field(default_factory=utc_now_iso)
+    updated_at: str = Field(default_factory=utc_now_iso)
+
+
+class OrderTransitionRecord(BaseModel):
+    id: Optional[int] = None
+    order_id: str
+    proposal_id: Optional[str] = None
+    from_state: Optional[str] = None
+    to_state: str
+    browser_job_id: Optional[str] = None
+    evidence: dict[str, Any] = Field(default_factory=dict)
+    reason: str = ""
+    created_at: str = Field(default_factory=utc_now_iso)
+
+
+class AssetBalance(BaseModel):
+    asset: str
+    available: float = 0.0
+    reserved: float = 0.0
+    total: float = 0.0
+    usd_value: Optional[float] = None
+
+
+class ExchangeOrderRow(BaseModel):
+    order_ref: Optional[str] = None
+    pair: Optional[str] = None
+    side: Optional[Literal["BUY", "SELL"]] = None
+    order_type: Optional[str] = None
+    price: Optional[float] = None
+    requested_qty: Optional[float] = None
+    filled_qty: float = 0.0
+    remaining_qty: Optional[float] = None
+    avg_fill_price: Optional[float] = None
+    fee_quote: float = 0.0
     status: Literal[
-        "PREPARED",
-        "SUBMITTED",
         "OPEN",
         "PARTIALLY_FILLED",
         "FILLED",
         "CANCELLED",
         "REJECTED",
-        "TIMEOUT_UNRECONCILED",
-        "BLOCKED",
-    ] = "PREPARED"
-    exchange_order_ref: Optional[str] = None
-    error_message: Optional[str] = None
+        "UNKNOWN",
+    ] = "UNKNOWN"
+    raw_text: str = ""
+    timestamp: Optional[str] = None
+
+
+class ReconciliationReport(BaseModel):
+    id: str = Field(default_factory=lambda: new_id("rec"))
+    status: Literal["OK", "DISCREPANCY", "INCOMPLETE", "SESSION_EXPIRED", "UI_DRIFT"]
+    authenticated: bool = False
+    session_expired: bool = False
+    discrepancies: list[dict[str, Any]] = Field(default_factory=list)
+    preserved_previous_snapshot: bool = False
+    live_suspended: bool = False
+    balances_count: int = 0
+    open_orders_count: int = 0
+    history_count: int = 0
+    summary: str = ""
+    details: dict[str, Any] = Field(default_factory=dict)
     created_at: str = Field(default_factory=utc_now_iso)
-    updated_at: str = Field(default_factory=utc_now_iso)
 
 
 class Position(BaseModel):
@@ -250,6 +362,7 @@ class PortfolioState(BaseModel):
     total_exposure_usd: float = 0.0
     realized_pnl_today_usd: float = 0.0
     balances: dict[str, float] = Field(default_factory=dict)
+    detailed_balances: list[AssetBalance] = Field(default_factory=list)
     positions: list[Position] = Field(default_factory=list)
     open_orders: list[dict[str, Any]] = Field(default_factory=list)
     updated_at: str = Field(default_factory=utc_now_iso)
@@ -277,6 +390,8 @@ class BrowserJob(BaseModel):
         "reconcile_timeout",
     ]
     pair: Optional[str] = None
+    proposal_id: Optional[str] = None
+    order_id: Optional[str] = None
     payload: dict[str, Any] = Field(default_factory=dict)
     script_path: str
     status: Literal["PENDING", "COMPLETED", "FAILED"] = "PENDING"
