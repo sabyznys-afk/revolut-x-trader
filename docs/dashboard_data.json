@@ -1,0 +1,987 @@
+{
+  "exported_at": "2026-12-31T20:14:58.331212+00:00",
+  "snapshot_type": "READ_ONLY_GITHUB_PAGES",
+  "system": {
+    "active_mode": "PAPER",
+    "emergency_stop": false,
+    "emergency_stop_reason": "",
+    "live_can_activate": false,
+    "live_activation_blockers": [
+      "live_trading.enabled is false in config/trading_config.yaml",
+      "live_trading.user_acknowledged_risks is false in config/trading_config.yaml",
+      "live_risk_limits.max_trade_amount_usd must be explicitly set (> 0) by user",
+      "live_risk_limits.max_daily_loss_usd must be explicitly set (> 0) by user",
+      "live_risk_limits.max_total_exposure_usd must be explicitly set (> 0) by user",
+      "live_risk_limits.max_open_positions must be explicitly set (> 0) by user"
+    ],
+    "live_suspended": false,
+    "allow_withdrawals": false,
+    "ui_drift_detected": false,
+    "reconciliation_status": "NEVER_SYNCED",
+    "ollama_status": "UNKNOWN",
+    "ai_calls_local": 0,
+    "ai_calls_skipped_cache": 0,
+    "pending_browser_jobs": 0,
+    "order_counts": {
+      "pending": 0,
+      "filled": 1,
+      "failed": 0,
+      "unreconciled": 0
+    }
+  },
+  "news": {
+    "events": [
+      {
+        "id": "news_e5353a1117f7",
+        "cluster_key": "iran-jump-oil-strikes-treasury-trump",
+        "headline": "Oil and Treasury yields jump as Trump weighs new strikes on Iran",
+        "what_happened": "Wall Street stocks slide as traders fret over spectre of fresh flare-up of hostilities in the Middle East",
+        "occurred_at": "2026-12-31T12:33:17+00:00",
+        "published_at": null,
+        "detected_at": "2026-12-31T19:30:11.625010+00:00",
+        "confirmed": true,
+        "corroborating_sources": [
+          "BBC World",
+          "Financial Times"
+        ],
+        "independent_origins": [],
+        "source_urls": [
+          "https://www.bbc.co.uk/news/articles/c6zjjnpp0nmko?at_medium=RSS&at_campaign=rss",
+          "https://www.ft.com/content/8926a9f4-670c-436a-afd2-c8eab8d94893?syn-25a6b1a6=1"
+        ],
+        "highest_tier": "wire",
+        "categories": [
+          "geopolitics",
+          "institutional",
+          "macro",
+          "markets",
+          "politics",
+          "rates",
+          "sanctions"
+        ],
+        "affected_assets": [
+          "BTC"
+        ],
+        "sentiment": "BEARISH",
+        "expected_impact": "MEDIUM",
+        "impact_score": -0.5,
+        "confidence": 0.8,
+        "already_reacted": false,
+        "reaction_note": "No large post-event move detected yet.",
+        "reaction_in_atrs": null,
+        "opportunity_summary": "Bearish bias on BTC — requires technical confirmation.",
+        "ai_model_used": "deterministic"
+      },
+      {
+        "id": "news_f85587165945",
+        "cluster_key": "2025-copper-july-jump-most-prices",
+        "headline": "Copper prices jump the most since July 2025 after Trump’s 15% tariff",
+        "what_happened": "Copper futures rallied after Trump imposed a 15% U.S. tariff on refined copper imports from Jan. 1. The duty rises to 30% in 2028.",
+        "occurred_at": "2026-12-31T19:21:31+00:00",
+        "published_at": null,
+        "detected_at": "2026-12-31T19:30:08.250309+00:00",
+        "confirmed": false,
+        "corroborating_sources": [
+          "CNBC Top News"
+        ],
+        "independent_origins": [],
+        "source_urls": [
+          "https://www.cnbc.com/2026/12/31/copper-prices-trump-tariff.html"
+        ],
+        "highest_tier": "wire",
+        "categories": [
+          "macro",
+          "markets",
+          "politics",
+          "rates"
+        ],
+        "affected_assets": [
+          "BTC",
+          "ETH",
+          "SOL",
+          "XRP"
+        ],
+        "sentiment": "BEARISH",
+        "expected_impact": "MEDIUM",
+        "impact_score": -0.25,
+        "confidence": 0.43,
+        "already_reacted": false,
+        "reaction_note": "No large post-event move detected yet.",
+        "reaction_in_atrs": null,
+        "opportunity_summary": "Unverified single-source report; excluded from trade triggers.",
+        "ai_model_used": "deterministic"
+      },
+      {
+        "id": "news_ab07a850a735",
+        "cluster_key": "2026-2027-change-day-drop-final",
+        "headline": "Stocks drop on final day of 2026. Plus, how our portfolio may change in 2027",
+        "what_happened": "The Investing Club holds its \"Morning Meeting\" every weekday at 10:20 a.m. ET.",
+        "occurred_at": "2026-12-31T19:21:39+00:00",
+        "published_at": null,
+        "detected_at": "2026-12-31T19:30:07.134501+00:00",
+        "confirmed": false,
+        "corroborating_sources": [
+          "CNBC Top News"
+        ],
+        "independent_origins": [],
+        "source_urls": [
+          "https://www.cnbc.com/investingclub/2026/12/31/stocks-drop-on-final-day-of-2026-plus-how-our-portfolio-may-change-in-2027.html"
+        ],
+        "highest_tier": "wire",
+        "categories": [
+          "macro",
+          "markets",
+          "politics",
+          "rates"
+        ],
+        "affected_assets": [
+          "BTC"
+        ],
+        "sentiment": "NEUTRAL",
+        "expected_impact": "LOW",
+        "impact_score": 0.0,
+        "confidence": 0.35,
+        "already_reacted": false,
+        "reaction_note": "No large post-event move detected yet.",
+        "reaction_in_atrs": null,
+        "opportunity_summary": "Unverified single-source report; excluded from trade triggers.",
+        "ai_model_used": "deterministic"
+      },
+      {
+        "id": "news_35ad3ba888b8",
+        "cluster_key": "california-ever-first-parade-postponed-relentless",
+        "headline": "California's Rose Parade postponed for first time ever over relentless storm",
+        "what_happened": "More than 35,000 customers statewide were without electricity and dozens of flights were delayed Thursday morning.",
+        "occurred_at": "2026-12-31T18:59:27+00:00",
+        "published_at": null,
+        "detected_at": "2026-12-31T19:30:10.014691+00:00",
+        "confirmed": false,
+        "corroborating_sources": [
+          "BBC World"
+        ],
+        "independent_origins": [],
+        "source_urls": [
+          "https://www.bbc.co.uk/news/articles/cm2kkvd35dldo?at_medium=RSS&at_campaign=rss"
+        ],
+        "highest_tier": "wire",
+        "categories": [
+          "geopolitics",
+          "politics",
+          "sanctions"
+        ],
+        "affected_assets": [
+          "BTC"
+        ],
+        "sentiment": "NEUTRAL",
+        "expected_impact": "LOW",
+        "impact_score": 0.0,
+        "confidence": 0.35,
+        "already_reacted": false,
+        "reaction_note": "No large post-event move detected yet.",
+        "reaction_in_atrs": null,
+        "opportunity_summary": "Unverified single-source report; excluded from trade triggers.",
+        "ai_model_used": "deterministic"
+      }
+    ]
+  },
+  "outlook": {
+    "outlook": {
+      "timestamp": "2026-12-31T20:08:54.704245+00:00",
+      "regime": "BEARISH",
+      "confidence": 0.549,
+      "summary": "Combined outlook is BEARISH (tech=-0.06, confirmed_news=-0.40, 1 confirmed events across 4 pairs).",
+      "pair_regimes": {
+        "BTC-EUR": "BULLISH",
+        "ETH-EUR": "BULLISH",
+        "SOL-EUR": "BULLISH",
+        "XRP-EUR": "BEARISH"
+      },
+      "correlations": {
+        "BTC-EUR": {
+          "BTC-EUR": 1.0,
+          "ETH-EUR": 0.9,
+          "SOL-EUR": 0.817,
+          "XRP-EUR": 0.852
+        },
+        "ETH-EUR": {
+          "BTC-EUR": 0.9,
+          "ETH-EUR": 1.0,
+          "SOL-EUR": 0.78,
+          "XRP-EUR": 0.849
+        },
+        "SOL-EUR": {
+          "BTC-EUR": 0.817,
+          "ETH-EUR": 0.78,
+          "SOL-EUR": 1.0,
+          "XRP-EUR": 0.822
+        },
+        "XRP-EUR": {
+          "BTC-EUR": 0.852,
+          "ETH-EUR": 0.849,
+          "SOL-EUR": 0.822,
+          "XRP-EUR": 1.0
+        }
+      }
+    },
+    "technicals": {
+      "BTC-EUR": {
+        "pair": "BTC-EUR",
+        "timestamp": "2026-12-31T20:08:47.008120+00:00",
+        "current_price": 46729.3,
+        "candle_count": 220,
+        "ema_20": 47211.6434,
+        "ema_50": 46800.0931,
+        "ema_200": 45663.773,
+        "rsi_14": 42.69,
+        "macd": -1.8006,
+        "macd_signal": 240.4198,
+        "macd_hist": -242.2204,
+        "atr_14": 417.1418,
+        "atr_pct": 0.893,
+        "momentum_roc_10_pct": -2.634,
+        "volatility_pct": 0.599,
+        "volume_ratio": 0.14,
+        "support_levels": [
+          45420.8,
+          45738.4,
+          46250.0
+        ],
+        "resistance_levels": [
+          48259.3,
+          48380.0,
+          48517.8
+        ],
+        "spread_pct": 0.03,
+        "order_book_imbalance": 0.011,
+        "trend": "BULLISH",
+        "strategy_mode": "NO_TRADE_CONFLICT",
+        "trend_score": 0.65,
+        "momentum_score": -0.4,
+        "mean_reversion_state": "NEUTRAL",
+        "conflicts": [
+          "MACD_EMA_CONFLICT"
+        ],
+        "technical_score": 0.25,
+        "technical_confirmed": false,
+        "confirmation_notes": [
+          "EMA20 above EMA50 (short-term uptrend)",
+          "EMA50 above EMA200 (macro uptrend)",
+          "MACD histogram negative",
+          "10-bar momentum -2.63%",
+          "RSI neutral (42.7)"
+        ]
+      },
+      "ETH-EUR": {
+        "pair": "ETH-EUR",
+        "timestamp": "2026-12-31T20:08:50.293302+00:00",
+        "current_price": 1507.87,
+        "candle_count": 220,
+        "ema_20": 1520.2958,
+        "ema_50": 1505.527,
+        "ema_200": 1466.8418,
+        "rsi_14": 43.92,
+        "macd": 0.8146,
+        "macd_signal": 8.2628,
+        "macd_hist": -7.4482,
+        "atr_14": 13.6261,
+        "atr_pct": 0.904,
+        "momentum_roc_10_pct": -2.213,
+        "volatility_pct": 0.546,
+        "volume_ratio": 0.04,
+        "support_levels": [
+          1443.82,
+          1461.1,
+          1495.39
+        ],
+        "resistance_levels": [
+          1506.0,
+          1561.06,
+          1561.29
+        ],
+        "spread_pct": 0.03,
+        "order_book_imbalance": 0.014,
+        "trend": "BULLISH",
+        "strategy_mode": "NO_TRADE_CONFLICT",
+        "trend_score": 0.65,
+        "momentum_score": -0.4,
+        "mean_reversion_state": "NEUTRAL",
+        "conflicts": [
+          "MACD_EMA_CONFLICT"
+        ],
+        "technical_score": 0.25,
+        "technical_confirmed": false,
+        "confirmation_notes": [
+          "EMA20 above EMA50 (short-term uptrend)",
+          "EMA50 above EMA200 (macro uptrend)",
+          "MACD histogram negative",
+          "10-bar momentum -2.21%",
+          "RSI neutral (43.9)"
+        ]
+      },
+      "SOL-EUR": {
+        "pair": "SOL-EUR",
+        "timestamp": "2026-12-31T20:08:53.919713+00:00",
+        "current_price": 56.325,
+        "candle_count": 220,
+        "ema_20": 57.0076,
+        "ema_50": 56.7856,
+        "ema_200": 56.0154,
+        "rsi_14": 43.06,
+        "macd": -0.098,
+        "macd_signal": 0.1454,
+        "macd_hist": -0.2434,
+        "atr_14": 0.6215,
+        "atr_pct": 1.103,
+        "momentum_roc_10_pct": -1.745,
+        "volatility_pct": 0.912,
+        "volume_ratio": 0.11,
+        "support_levels": [
+          55.4,
+          55.5,
+          55.89
+        ],
+        "resistance_levels": [
+          57.3,
+          57.36,
+          57.98
+        ],
+        "spread_pct": 0.04,
+        "order_book_imbalance": 0.013,
+        "trend": "BULLISH",
+        "strategy_mode": "NO_TRADE_CONFLICT",
+        "trend_score": 0.65,
+        "momentum_score": -0.4,
+        "mean_reversion_state": "NEUTRAL",
+        "conflicts": [
+          "MACD_EMA_CONFLICT"
+        ],
+        "technical_score": 0.25,
+        "technical_confirmed": false,
+        "confirmation_notes": [
+          "EMA20 above EMA50 (short-term uptrend)",
+          "EMA50 above EMA200 (macro uptrend)",
+          "MACD histogram negative",
+          "10-bar momentum -1.75%",
+          "RSI neutral (43.1)"
+        ]
+      },
+      "XRP-EUR": {
+        "pair": "XRP-EUR",
+        "timestamp": "2026-12-31T20:08:54.701588+00:00",
+        "current_price": 0.7016,
+        "candle_count": 220,
+        "ema_20": 0.7089,
+        "ema_50": 0.7119,
+        "ema_200": 0.7197,
+        "rsi_14": 40.56,
+        "macd": -0.0035,
+        "macd_signal": -0.0014,
+        "macd_hist": -0.0021,
+        "atr_14": 0.0059,
+        "atr_pct": 0.838,
+        "momentum_roc_10_pct": -1.379,
+        "volatility_pct": 0.488,
+        "volume_ratio": 0.02,
+        "support_levels": [
+          0.6991,
+          0.6996,
+          0.7015
+        ],
+        "resistance_levels": [
+          0.7067,
+          0.7086,
+          0.7087
+        ],
+        "spread_pct": 0.07,
+        "order_book_imbalance": 0.005,
+        "trend": "BEARISH",
+        "strategy_mode": "TREND_FOLLOWING",
+        "trend_score": -0.65,
+        "momentum_score": -0.4,
+        "mean_reversion_state": "NEUTRAL",
+        "conflicts": [],
+        "technical_score": -1.0,
+        "technical_confirmed": true,
+        "confirmation_notes": [
+          "EMA20 below EMA50 (short-term downtrend)",
+          "EMA50 below EMA200 (macro downtrend)",
+          "MACD histogram negative",
+          "10-bar momentum -1.38%",
+          "RSI neutral (40.6)"
+        ]
+      }
+    }
+  },
+  "signals": {
+    "signals": [
+      {
+        "id": "sig_567afc1f4a59",
+        "timestamp": "2026-12-31T20:08:54.895450+00:00",
+        "pair": "XRP-EUR",
+        "side": "SELL",
+        "order_type": "limit",
+        "entry_price": 0.7016,
+        "trade_size_quote": 500.0,
+        "trade_size_base": 712.65678449,
+        "expected_target": 0.68508,
+        "stop_loss": 0.71045,
+        "expected_fees": 0.0,
+        "expected_risk_reward": 1.87,
+        "supporting_news": [],
+        "supporting_news_ids": [],
+        "technical_confirmation": "EMA20 below EMA50 (short-term downtrend); EMA50 below EMA200 (macro downtrend); MACD histogram negative; 10-bar momentum -1.38%",
+        "reason": "SELL XRP-EUR (limit): technical score -1.00 confirmed with 0 verified news event(s) (news score +0.00).",
+        "confidence_score": 0.85,
+        "invalidation_conditions": [
+          "Price crosses stop-loss level 0.7105",
+          "Opposite confirmed high-impact macro/regulatory event emerges",
+          "Spread widens above 0.50% or liquidity drops sharply",
+          "Revolut X UI drift or price staleness detected before execution"
+        ],
+        "strategy_version": "PAPER_TREND_V1",
+        "status": "PROPOSED",
+        "rejection_reasons": [],
+        "idempotency_key": "a636b778a654ff643b6f"
+      },
+      {
+        "id": "sig_fbf87528f28a",
+        "timestamp": "2026-12-31T19:31:36.849350+00:00",
+        "pair": "XRP-USD",
+        "side": "SELL",
+        "order_type": "limit",
+        "entry_price": 0.7364,
+        "trade_size_quote": 500.0,
+        "trade_size_base": 678.97881586,
+        "expected_target": 0.71736,
+        "stop_loss": 0.7466,
+        "expected_fees": 0.0,
+        "expected_risk_reward": 1.87,
+        "supporting_news": [],
+        "supporting_news_ids": [],
+        "technical_confirmation": "EMA20 below EMA50 (short-term downtrend); EMA50 below EMA200 (macro downtrend); MACD histogram negative; RSI oversold (32.9)",
+        "reason": "SELL XRP-USD (limit): technical score -0.65 confirmed with 0 verified news event(s) (news score +0.00).",
+        "confidence_score": 0.728,
+        "invalidation_conditions": [
+          "Price crosses stop-loss level 0.7466",
+          "Opposite confirmed high-impact macro/regulatory event emerges",
+          "Spread widens above 0.50% or liquidity drops sharply",
+          "Revolut X UI drift or price staleness detected before execution"
+        ],
+        "strategy_version": "v1.0.0",
+        "status": "EXECUTED",
+        "rejection_reasons": [],
+        "idempotency_key": "a65b23817f17540e5830"
+      }
+    ]
+  },
+  "portfolio": {
+    "latest_browser_snapshots": {
+      "BTC-EUR": {
+        "id": "mkt_4969b5cfda97",
+        "pair": "BTC-EUR",
+        "source": "revolut_x_browser",
+        "timestamp": "2026-12-31T20:01:10Z",
+        "last_price": 46729.3,
+        "index_price": 46720.44,
+        "change_24h_pct": 2.37,
+        "high_24h": 48735.35,
+        "low_24h": 45455.84,
+        "best_bid": null,
+        "best_ask": null,
+        "spread_pct": 0.03,
+        "bid_depth_pct": 50.57,
+        "ask_depth_pct": 49.43,
+        "asks": [],
+        "bids": [],
+        "available_quote_balance": 0.0,
+        "available_base_balance": null,
+        "authenticated": false,
+        "raw_url": "https://exchange.revolut.com/trade/BTC-EUR",
+        "ui_drift_detected": false
+      },
+      "ETH-EUR": {
+        "id": "mkt_ac915a6a52b5",
+        "pair": "ETH-EUR",
+        "source": "revolut_x_browser",
+        "timestamp": "2026-12-31T20:01:12Z",
+        "last_price": 1507.87,
+        "index_price": 1507.3,
+        "change_24h_pct": 2.51,
+        "high_24h": 1563.06,
+        "low_24h": 1467.32,
+        "best_bid": null,
+        "best_ask": null,
+        "spread_pct": 0.03,
+        "bid_depth_pct": 50.71,
+        "ask_depth_pct": 49.29,
+        "asks": [],
+        "bids": [],
+        "available_quote_balance": 0.0,
+        "available_base_balance": null,
+        "authenticated": false,
+        "raw_url": "https://exchange.revolut.com/trade/ETH-EUR",
+        "ui_drift_detected": false
+      },
+      "SOL-EUR": {
+        "id": "mkt_9896e4db5861",
+        "pair": "SOL-EUR",
+        "source": "revolut_x_browser",
+        "timestamp": "2026-12-31T20:01:14Z",
+        "last_price": 56.325,
+        "index_price": 56.317,
+        "change_24h_pct": 1.51,
+        "high_24h": 59.58,
+        "low_24h": 55.318,
+        "best_bid": null,
+        "best_ask": null,
+        "spread_pct": 0.04,
+        "bid_depth_pct": 50.63,
+        "ask_depth_pct": 49.37,
+        "asks": [],
+        "bids": [],
+        "available_quote_balance": 0.0,
+        "available_base_balance": null,
+        "authenticated": false,
+        "raw_url": "https://exchange.revolut.com/trade/SOL-EUR",
+        "ui_drift_detected": false
+      },
+      "XRP-EUR": {
+        "id": "mkt_51e83448a7cd",
+        "pair": "XRP-EUR",
+        "source": "revolut_x_browser",
+        "timestamp": "2026-12-31T20:01:16Z",
+        "last_price": 0.7016,
+        "index_price": 0.7016,
+        "change_24h_pct": 0.13,
+        "high_24h": 0.7327,
+        "low_24h": 0.6933,
+        "best_bid": null,
+        "best_ask": null,
+        "spread_pct": 0.07,
+        "bid_depth_pct": 50.25,
+        "ask_depth_pct": 49.75,
+        "asks": [],
+        "bids": [],
+        "available_quote_balance": 0.0,
+        "available_base_balance": null,
+        "authenticated": false,
+        "raw_url": "https://exchange.revolut.com/trade/XRP-EUR",
+        "ui_drift_detected": false
+      },
+      "BTC-USD": {
+        "id": "mkt_4c41c577130a",
+        "pair": "BTC-USD",
+        "source": "revolut_x_browser",
+        "timestamp": "2026-12-31T19:26:51.919Z",
+        "last_price": 49183.83,
+        "index_price": 49181.52,
+        "change_24h_pct": 2.0,
+        "high_24h": 51648.7,
+        "low_24h": 48149.76,
+        "best_bid": null,
+        "best_ask": null,
+        "spread_pct": 0.02,
+        "bid_depth_pct": 50.41,
+        "ask_depth_pct": null,
+        "asks": [],
+        "bids": [],
+        "available_quote_balance": 0.0,
+        "available_base_balance": null,
+        "authenticated": false,
+        "raw_url": "https://exchange.revolut.com/trade/BTC-USD",
+        "ui_drift_detected": false
+      },
+      "ETH-USD": {
+        "id": "mkt_ad0d93ecdd95",
+        "pair": "ETH-USD",
+        "source": "revolut_x_browser",
+        "timestamp": "2026-12-31T19:26:58.627Z",
+        "last_price": 1581.78,
+        "index_price": 1581.54,
+        "change_24h_pct": 1.77,
+        "high_24h": 1656.45,
+        "low_24h": 1550.0,
+        "best_bid": null,
+        "best_ask": null,
+        "spread_pct": 0.01,
+        "bid_depth_pct": 50.19,
+        "ask_depth_pct": null,
+        "asks": [],
+        "bids": [],
+        "available_quote_balance": 0.0,
+        "available_base_balance": null,
+        "authenticated": false,
+        "raw_url": "https://exchange.revolut.com/trade/ETH-USD",
+        "ui_drift_detected": false
+      },
+      "SOL-USD": {
+        "id": "mkt_30092ce3a6c7",
+        "pair": "SOL-USD",
+        "source": "revolut_x_browser",
+        "timestamp": "2026-12-31T19:27:05.495Z",
+        "last_price": 59.294,
+        "index_price": 59.295,
+        "change_24h_pct": 1.25,
+        "high_24h": 62.891,
+        "low_24h": 58.423,
+        "best_bid": null,
+        "best_ask": null,
+        "spread_pct": 0.02,
+        "bid_depth_pct": 49.12,
+        "ask_depth_pct": null,
+        "asks": [],
+        "bids": [],
+        "available_quote_balance": 0.0,
+        "available_base_balance": null,
+        "authenticated": false,
+        "raw_url": "https://exchange.revolut.com/trade/SOL-USD",
+        "ui_drift_detected": false
+      },
+      "XRP-USD": {
+        "id": "mkt_1c5f38c1128a",
+        "pair": "XRP-USD",
+        "source": "revolut_x_browser",
+        "timestamp": "2026-12-31T19:27:11.689Z",
+        "last_price": 0.7364,
+        "index_price": 0.7366,
+        "change_24h_pct": 0.49,
+        "high_24h": 0.7769,
+        "low_24h": 0.7316,
+        "best_bid": null,
+        "best_ask": null,
+        "spread_pct": 0.04,
+        "bid_depth_pct": 50.33,
+        "ask_depth_pct": null,
+        "asks": [],
+        "bids": [],
+        "available_quote_balance": 0.0,
+        "available_base_balance": null,
+        "authenticated": false,
+        "raw_url": "https://exchange.revolut.com/trade/XRP-USD",
+        "ui_drift_detected": false
+      }
+    }
+  },
+  "trades": {
+    "orders": [
+      {
+        "id": "ord_288ac90df301",
+        "proposal_id": "sig_fbf87528f28a",
+        "idempotency_key": "a65b23817f17540e5830",
+        "mode": "PAPER",
+        "pair": "XRP-USD",
+        "side": "SELL",
+        "order_type": "limit",
+        "requested_price": 0.7364,
+        "requested_base_qty": 678.97881586,
+        "requested_quote_amount": 500.0,
+        "executed_price": 0.7364,
+        "executed_base_qty": 678.97881586,
+        "filled_quote_amount": 0.0,
+        "remaining_base_qty": null,
+        "fees_quote": 0.0,
+        "slippage_pct": 0.0,
+        "status": "FILLED",
+        "lifecycle_state": "PROPOSED",
+        "preview_job_id": null,
+        "submit_job_id": null,
+        "reconcile_job_id": null,
+        "exchange_order_ref": "PAPER-sim_d84b798d0e61",
+        "is_simulated": false,
+        "error_message": null,
+        "created_at": "2026-12-31T19:31:36.852411+00:00",
+        "updated_at": "2026-12-31T19:31:36.852411+00:00",
+        "display_badge": "SIMULATED · FILLED"
+      }
+    ],
+    "summary": {
+      "total_trades": 1,
+      "closed_trades": 0,
+      "wins": 0,
+      "losses": 0,
+      "win_rate_pct": 0.0,
+      "total_realized_pnl_usd": 0,
+      "total_fees_usd": 0.0
+    }
+  },
+  "dual_paper": {
+    "generated_at": "2026-12-31T20:14:58.368554+00:00",
+    "session": {
+      "id": "psess_40d961e447fd",
+      "strategy_name": "PAPER_TREND_V1",
+      "accounts": [
+        "PAPER_LARGE",
+        "PAPER_SMALL"
+      ],
+      "started_at": "2026-12-31T20:07:44.637395+00:00",
+      "ends_at": "2027-01-07T20:07:44.637395+00:00",
+      "status": "ACTIVE",
+      "notes": "Simultaneous 7-day forward paper test: PAPER_LARGE (€10,000) vs PAPER_SMALL (€500)."
+    },
+    "fx_status": {
+      "pair": "EUR/USD",
+      "rate": 1.053265,
+      "bid": 1.05326,
+      "ask": 1.05327,
+      "source": "kraken_zeurzusd",
+      "fetched_at": "2026-12-31T20:08:28.865637+00:00",
+      "available": true
+    },
+    "accounts": {
+      "PAPER_LARGE": {
+        "account_id": "PAPER_LARGE",
+        "label": "PAPER LARGE (Benchmark)",
+        "strategy_name": "PAPER_TREND_V1",
+        "base_currency": "EUR",
+        "starting_capital_eur": 10000.0,
+        "current_equity_eur": 10000.0,
+        "available_cash_eur": 10000.0,
+        "invested_capital_eur": 0,
+        "open_positions_count": 0,
+        "realized_pnl_eur": 0.0,
+        "realized_crypto_pnl_eur": 0.0,
+        "realized_fx_pnl_eur": 0.0,
+        "unrealized_pnl_eur": 0,
+        "unrealized_fx_pnl_eur": 0,
+        "total_net_pnl_eur": 0.0,
+        "return_pct": 0.0,
+        "trading_fees_eur": 0.0,
+        "fx_costs_eur": 0.0,
+        "fee_burden_pct": 0.0,
+        "capital_utilization_pct": 0.0,
+        "return_on_allocated_capital_pct": 0.0,
+        "win_rate_pct": 0.0,
+        "profit_factor": null,
+        "max_drawdown_pct": 0.0,
+        "trade_count": 0,
+        "closed_trade_count": 0,
+        "executed_decisions_count": 0,
+        "skipped_decisions_count": 1,
+        "fx_reporting_suspended": false,
+        "risk_status": {
+          "target_risk_per_trade_pct": 0.5,
+          "target_risk_per_trade_eur": 50.0,
+          "max_position_eur": 2000.0,
+          "max_total_exposure_eur": 7000.0,
+          "max_concurrent_positions": 3,
+          "daily_realized_pnl_eur": 0.0,
+          "max_daily_loss_eur": 200.0,
+          "daily_limit_breached": false
+        },
+        "positions": [],
+        "orders": [],
+        "trades": [],
+        "decisions": [
+          {
+            "id": "pdec_f05c412a7bdd",
+            "account_id": "PAPER_LARGE",
+            "session_id": "psess_40d961e447fd",
+            "signal_id": "sig_567afc1f4a59",
+            "strategy_name": "PAPER_TREND_V1",
+            "pair": "XRP-EUR",
+            "side": "SELL",
+            "decision": "SKIPPED_SPOT_INVENTORY",
+            "intended_allocation_eur": 0.0,
+            "executable_allocation_eur": 0.0,
+            "estimated_fee_eur": 0.0,
+            "estimated_round_trip_cost_eur": 0.0,
+            "remaining_cash_eur": 10000.0,
+            "risk_eur": 0.0,
+            "fx_rate_used": null,
+            "fx_source": "",
+            "reason": "Long-only spot account holds no XRP to sell.",
+            "created_at": "2026-12-31T20:08:54.968982+00:00"
+          }
+        ],
+        "equity_curve": [
+          {
+            "id": 1,
+            "account_id": "PAPER_LARGE",
+            "session_id": "psess_40d961e447fd",
+            "timestamp": "2026-12-31T20:07:46.833559+00:00",
+            "equity_eur": 10000.0,
+            "cash_eur": 10000.0,
+            "invested_eur": 0.0,
+            "realized_pnl_eur": 0.0,
+            "unrealized_pnl_eur": 0.0,
+            "drawdown_pct": 0.0,
+            "fx_available": true,
+            "fx_rate_used": 1.0
+          },
+          {
+            "id": 3,
+            "account_id": "PAPER_LARGE",
+            "session_id": "psess_40d961e447fd",
+            "timestamp": "2026-12-31T20:08:55.253933+00:00",
+            "equity_eur": 10000.0,
+            "cash_eur": 10000.0,
+            "invested_eur": 0.0,
+            "realized_pnl_eur": 0.0,
+            "unrealized_pnl_eur": 0.0,
+            "drawdown_pct": 0.0,
+            "fx_available": true,
+            "fx_rate_used": 1.053265
+          }
+        ]
+      },
+      "PAPER_SMALL": {
+        "account_id": "PAPER_SMALL",
+        "label": "PAPER SMALL (Limited Capital)",
+        "strategy_name": "PAPER_TREND_V1",
+        "base_currency": "EUR",
+        "starting_capital_eur": 500.0,
+        "current_equity_eur": 500.0,
+        "available_cash_eur": 500.0,
+        "invested_capital_eur": 0,
+        "open_positions_count": 0,
+        "realized_pnl_eur": 0.0,
+        "realized_crypto_pnl_eur": 0.0,
+        "realized_fx_pnl_eur": 0.0,
+        "unrealized_pnl_eur": 0,
+        "unrealized_fx_pnl_eur": 0,
+        "total_net_pnl_eur": 0.0,
+        "return_pct": 0.0,
+        "trading_fees_eur": 0.0,
+        "fx_costs_eur": 0.0,
+        "fee_burden_pct": 0.0,
+        "capital_utilization_pct": 0.0,
+        "return_on_allocated_capital_pct": 0.0,
+        "win_rate_pct": 0.0,
+        "profit_factor": null,
+        "max_drawdown_pct": 0.0,
+        "trade_count": 0,
+        "closed_trade_count": 0,
+        "executed_decisions_count": 0,
+        "skipped_decisions_count": 1,
+        "fx_reporting_suspended": false,
+        "risk_status": {
+          "target_risk_per_trade_pct": 0.5,
+          "target_risk_per_trade_eur": 2.5,
+          "max_position_eur": 100.0,
+          "max_total_exposure_eur": 350.0,
+          "max_concurrent_positions": 3,
+          "daily_realized_pnl_eur": 0.0,
+          "max_daily_loss_eur": 10.0,
+          "daily_limit_breached": false
+        },
+        "positions": [],
+        "orders": [],
+        "trades": [],
+        "decisions": [
+          {
+            "id": "pdec_5f55a50accda",
+            "account_id": "PAPER_SMALL",
+            "session_id": "psess_40d961e447fd",
+            "signal_id": "sig_567afc1f4a59",
+            "strategy_name": "PAPER_TREND_V1",
+            "pair": "XRP-EUR",
+            "side": "SELL",
+            "decision": "SKIPPED_SPOT_INVENTORY",
+            "intended_allocation_eur": 0.0,
+            "executable_allocation_eur": 0.0,
+            "estimated_fee_eur": 0.0,
+            "estimated_round_trip_cost_eur": 0.0,
+            "remaining_cash_eur": 500.0,
+            "risk_eur": 0.0,
+            "fx_rate_used": null,
+            "fx_source": "",
+            "reason": "Long-only spot account holds no XRP to sell.",
+            "created_at": "2026-12-31T20:08:55.090591+00:00"
+          }
+        ],
+        "equity_curve": [
+          {
+            "id": 2,
+            "account_id": "PAPER_SMALL",
+            "session_id": "psess_40d961e447fd",
+            "timestamp": "2026-12-31T20:07:49.632203+00:00",
+            "equity_eur": 500.0,
+            "cash_eur": 500.0,
+            "invested_eur": 0.0,
+            "realized_pnl_eur": 0.0,
+            "unrealized_pnl_eur": 0.0,
+            "drawdown_pct": 0.0,
+            "fx_available": true,
+            "fx_rate_used": 1.0
+          },
+          {
+            "id": 4,
+            "account_id": "PAPER_SMALL",
+            "session_id": "psess_40d961e447fd",
+            "timestamp": "2026-12-31T20:08:55.426339+00:00",
+            "equity_eur": 500.0,
+            "cash_eur": 500.0,
+            "invested_eur": 0.0,
+            "realized_pnl_eur": 0.0,
+            "unrealized_pnl_eur": 0.0,
+            "drawdown_pct": 0.0,
+            "fx_available": true,
+            "fx_rate_used": 1.053265
+          }
+        ]
+      }
+    },
+    "comparison": {
+      "table": [
+        {
+          "metric": "Starting capital",
+          "PAPER_LARGE": "€10,000.00",
+          "PAPER_SMALL": "€500.00"
+        },
+        {
+          "metric": "Current equity",
+          "PAPER_LARGE": "€10,000.00",
+          "PAPER_SMALL": "€500.00"
+        },
+        {
+          "metric": "Net PnL (EUR)",
+          "PAPER_LARGE": "€+0.00",
+          "PAPER_SMALL": "€+0.00"
+        },
+        {
+          "metric": "Return (%)",
+          "PAPER_LARGE": "+0.000%",
+          "PAPER_SMALL": "+0.000%"
+        },
+        {
+          "metric": "Max drawdown",
+          "PAPER_LARGE": "0.000%",
+          "PAPER_SMALL": "0.000%"
+        },
+        {
+          "metric": "Trades",
+          "PAPER_LARGE": 0,
+          "PAPER_SMALL": 0
+        },
+        {
+          "metric": "Fees (EUR)",
+          "PAPER_LARGE": "€0.0000",
+          "PAPER_SMALL": "€0.0000"
+        },
+        {
+          "metric": "Fee burden (% capital)",
+          "PAPER_LARGE": "0.0000%",
+          "PAPER_SMALL": "0.0000%"
+        },
+        {
+          "metric": "Skipped opportunities",
+          "PAPER_LARGE": 1,
+          "PAPER_SMALL": 1
+        },
+        {
+          "metric": "Return on allocated capital",
+          "PAPER_LARGE": "+0.000%",
+          "PAPER_SMALL": "+0.000%"
+        },
+        {
+          "metric": "Capital utilization",
+          "PAPER_LARGE": "0.00%",
+          "PAPER_SMALL": "0.00%"
+        }
+      ],
+      "return_pct_diff_large_minus_small": 0.0,
+      "skipped_gap_small_minus_large": 0,
+      "note": "Ledgers are strictly isolated; absolute EUR profits and percentage returns are reported separately."
+    }
+  }
+}

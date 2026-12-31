@@ -38,3 +38,26 @@ def test_dashboard_endpoints_and_locks(tmp_path):
     r_res = client.post("/api/emergency-resume")
     assert r_res.status_code == 200
     assert client.get("/api/status").json()["emergency_stop"] is False
+
+
+def test_export_static_dashboard_sanitized(tmp_path):
+    import json
+    from pathlib import Path
+
+    from revolut_x_trader.dashboard.exporter import export_static_dashboard
+
+    cfg = load_config()
+    cfg.storage.database_path = str(tmp_path / "exp.db")
+    cfg.storage.emergency_stop_file = str(tmp_path / "EMERGENCY_STOP")
+    cfg.browser.queue_dir = str(tmp_path / "queue")
+    out_dir = tmp_path / "pages"
+    res = export_static_dashboard(cfg, out_dir=out_dir)
+
+    html = Path(res["html"]).read_text(encoding="utf-8")
+    raw_json = Path(res["json"]).read_text(encoding="utf-8")
+    data = json.loads(raw_json)
+    assert "READ-ONLY SNAPSHOT" in html
+    assert "PAPER_LARGE" in data["dual_paper"]["accounts"]
+    assert "PAPER_SMALL" in data["dual_paper"]["accounts"]
+    assert len(data["dual_paper"]["comparison"]["table"]) >= 7
+    assert "D:\\" not in raw_json and "C:\\" not in raw_json

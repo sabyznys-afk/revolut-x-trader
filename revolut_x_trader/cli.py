@@ -52,6 +52,8 @@ def main(argv: list[str] | None = None) -> int:
     p_dp_reset = sub.add_parser("dual-paper-reset", help="Reset ONE paper account (requires exact --confirm)")
     p_dp_reset.add_argument("--account", required=True, choices=["PAPER_LARGE", "PAPER_SMALL"])
     p_dp_reset.add_argument("--confirm", required=True)
+    p_export = sub.add_parser("export-dashboard-pages", help="Export sanitized read-only dashboard snapshot to docs/ for GitHub Pages")
+    p_export.add_argument("--out-dir", default=None)
 
     args = parser.parse_args(argv)
     config = load_config(args.config)
@@ -147,6 +149,12 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "dual-paper-reset":
         acct = dual_paper.reset_account(args.account, args.confirm)
         print(json.dumps({"reset": acct.account_id, "cash_eur": acct.cash_eur}, indent=2))
+        return 0
+
+    if args.command == "export-dashboard-pages":
+        from revolut_x_trader.dashboard.exporter import export_static_dashboard
+
+        print(json.dumps(export_static_dashboard(config, out_dir=args.out_dir), indent=2))
         return 0
 
     return 1

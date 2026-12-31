@@ -45,6 +45,9 @@ python run_bot.py dual-paper-report
 # 5. Launch the local trading dashboard (http://127.0.0.1:8787)
 python run_dashboard.py
 
+# 5b. Export sanitized read-only snapshot for GitHub Pages (https://sabyznys-afk.github.io/revolut-x-trader/)
+python run_bot.py export-dashboard-pages
+
 # 6. Run automated tests
 pytest -v
 ```
