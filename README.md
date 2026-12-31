@@ -9,6 +9,11 @@ An autonomous cryptocurrency research, signal-generation, and browser-execution 
 - **Long-only spot risk & realistic simulation:** Enforces unreserved base inventory on spot SELLs, atomic unique `idempotency_key` reservation, UTC daily PnL+fees loss limits, partial fills, resting limit orders, cancellation, and configurable slippage.
 - **Resilient news & Ollama intelligence:** HTTP `429` `Retry-After` + exponential backoff/jitter + cooldown + fallback URLs, independent wire-origin deduplication, ATR-relative market reaction evaluation, Ollama TTL availability recovery + persistent AI cache.
 - **Conflict-aware signals & walk-forward backtesting:** Separates trend-following, momentum, and mean-reversion with explicit conflict flags; `WalkForwardBacktester` gates strategy promotions out-of-sample with fees, spread, slippage, Sharpe, Sortino, profit factor, and drawdown.
+- **Phase 3 — Dual Paper Portfolio System (`PAPER_TREND_V1`):** Runs two strictly isolated EUR-denominated forward paper accounts simultaneously on live Revolut X EUR observations (`BTC-EUR`, `ETH-EUR`, `SOL-EUR`, `XRP-EUR`, confirmed live):
+  - `PAPER_LARGE` (€10,000 benchmark) and `PAPER_SMALL` (€500 limited-capital practicality test).
+  - Independent balances, positions, orders, trades, decisions, equity curves, cooldowns, daily losses, and confirmed single-account resets.
+  - Independent proportional risk limits (`0.5%` target risk/trade, `20%` max single position, `70%` max total exposure, `3` max concurrent positions, `2%` max daily realized loss, long-only spot, zero leverage).
+  - Timestamped independent EUR/USD FX conversion (`Kraken ZEURZUSD` → `Frankfurter/ECB` → `ECB XML`) with conservative FX spread and crypto vs. FX PnL decomposition (never assumes 1:1).
 - **Fail-closed safety locks:**
   - Defaults to `RESEARCH` mode.
   - `LIVE` mode is **disabled** until you explicitly set `live_trading.enabled: true`, `user_acknowledged_risks: true`, and all four `live_risk_limits` (`max_trade_amount_usd`, `max_daily_loss_usd`, `max_total_exposure_usd`, `max_open_positions`) in `config/trading_config.yaml`.
@@ -31,6 +36,11 @@ python run_bot.py ingest-browser --job-id <bjob_id> --file <result.json>
 
 # 4. Run a RESEARCH or PAPER trading cycle
 python run_bot.py cycle --mode paper
+
+# 4b. Run Phase 3 simultaneous Dual Paper Portfolios (PAPER_LARGE €10,000 + PAPER_SMALL €500)
+python run_bot.py dual-paper-cycle --skip-news --no-ai
+python run_bot.py dual-paper-status
+python run_bot.py dual-paper-report
 
 # 5. Launch the local trading dashboard (http://127.0.0.1:8787)
 python run_dashboard.py

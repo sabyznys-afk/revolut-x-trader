@@ -6,6 +6,7 @@ from pathlib import Path
 
 from revolut_x_trader.browser.bridge import AntigravityNativeBrowserAdapter
 from revolut_x_trader.config import load_config
+from revolut_x_trader.engine.dual_paper import DualPaperEngine
 from revolut_x_trader.engine.orchestrator import TradingOrchestrator
 from revolut_x_trader.logging_setup import setup_logging
 from revolut_x_trader.risk.guardrails import RiskManager
@@ -43,6 +44,15 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("emergency-resume", help="Clear Emergency STOP lock")
     sub.add_parser("evaluate", help="Evaluate pending predictions and print performance summary")
 
+    p_dp_cycle = sub.add_parser("dual-paper-cycle", help="Run shared PAPER_TREND_V1 cycle across PAPER_LARGE and PAPER_SMALL")
+    p_dp_cycle.add_argument("--skip-news", action="store_true")
+    p_dp_cycle.add_argument("--no-ai", action="store_true")
+    sub.add_parser("dual-paper-status", help="Print side-by-side PAPER_LARGE vs PAPER_SMALL comparison")
+    sub.add_parser("dual-paper-report", help="Write daily JSON reports for both accounts and comparison")
+    p_dp_reset = sub.add_parser("dual-paper-reset", help="Reset ONE paper account (requires exact --confirm)")
+    p_dp_reset.add_argument("--account", required=True, choices=["PAPER_LARGE", "PAPER_SMALL"])
+    p_dp_reset.add_argument("--confirm", required=True)
+
     args = parser.parse_args(argv)
     config = load_config(args.config)
     setup_logging(config)
@@ -50,6 +60,7 @@ def main(argv: list[str] | None = None) -> int:
     orch = TradingOrchestrator(config, db)
     adapter = AntigravityNativeBrowserAdapter(config, db)
     risk = RiskManager(config, db)
+    dual_paper = DualPaperEngine(config, db)
 
     if args.command == "cycle":
         mode = args.mode.upper() if args.mode else None
@@ -118,6 +129,24 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "evaluate":
         reports = orch.evaluator.evaluate_pending_predictions()
         print(json.dumps({"evaluated": len(reports), "summary": orch.evaluator.summary_stats()}, indent=2))
+        return 0
+
+    if args.command == "dual-paper-cycle":
+        res = dual_paper.run_shared_cycle(skip_news_fetch=args.skip_news, use_ai=not args.no_ai)
+        print(json.dumps(res, indent=2))
+        return 0
+
+    if args.command == "dual-paper-status":
+        print(json.dumps(dual_paper.get_comparison_summary(), indent=2))
+        return 0
+
+    if args.command == "dual-paper-report":
+        print(json.dumps(dual_paper.write_daily_reports(), indent=2))
+        return 0
+
+    if args.command == "dual-paper-reset":
+        acct = dual_paper.reset_account(args.account, args.confirm)
+        print(json.dumps({"reset": acct.account_id, "cash_eur": acct.cash_eur}, indent=2))
         return 0
 
     return 1

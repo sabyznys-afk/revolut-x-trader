@@ -129,9 +129,69 @@ class DashboardConfig(BaseModel):
     auto_refresh_seconds: int = 15
 
 
+class PaperAccountConfig(BaseModel):
+    account_id: str
+    label: str = ""
+    starting_capital_eur: float
+    target_risk_per_trade_pct: float = 0.5
+    max_position_pct: float = 20.0
+    max_total_exposure_pct: float = 70.0
+    max_concurrent_positions: int = 3
+    max_daily_loss_pct: float = 2.0
+
+
+class FxConfig(BaseModel):
+    fx_spread_bps: float = 15.0
+    cache_ttl_seconds: int = 300
+    max_rate_age_seconds: int = 86400
+    request_timeout_seconds: float = 6.0
+
+
+class ExecutionRulesConfig(BaseModel):
+    min_order_eur: float = 10.0
+    qty_steps: dict[str, float] = Field(
+        default_factory=lambda: {"BTC": 0.00001, "ETH": 0.0001, "SOL": 0.001, "XRP": 0.1}
+    )
+    fee_rounding_decimals: int = 4
+    taker_fee_bps: float = 9.0
+    maker_fee_bps: float = 0.0
+    slippage_bps: float = 2.0
+    max_spread_pct: float = 0.35
+    max_cost_to_risk_ratio: float = 0.35
+    cooldown_seconds: int = 300
+    max_fill_fraction: float = 1.0
+
+
+class DualPaperConfig(BaseModel):
+    enabled: bool = True
+    strategy_name: str = "PAPER_TREND_V1"
+    session_days: int = 7
+    base_currency: str = "EUR"
+    pairs: list[str] = Field(default_factory=lambda: ["BTC-EUR", "ETH-EUR", "SOL-EUR", "XRP-EUR"])
+    reports_dir: str = "data/reports/daily"
+    accounts: dict[str, PaperAccountConfig] = Field(
+        default_factory=lambda: {
+            "PAPER_LARGE": PaperAccountConfig(
+                account_id="PAPER_LARGE",
+                label="PAPER LARGE (Benchmark)",
+                starting_capital_eur=10000.0,
+            ),
+            "PAPER_SMALL": PaperAccountConfig(
+                account_id="PAPER_SMALL",
+                label="PAPER SMALL (Limited Capital)",
+                starting_capital_eur=500.0,
+            ),
+        }
+    )
+    fx: FxConfig = Field(default_factory=FxConfig)
+    execution_rules: ExecutionRulesConfig = Field(default_factory=ExecutionRulesConfig)
+
+
 class AppConfig(BaseModel):
     mode: OperatingMode = "RESEARCH"
-    allowed_pairs: list[str] = Field(default_factory=lambda: ["BTC-USD", "ETH-USD", "SOL-USD", "XRP-USD"])
+    allowed_pairs: list[str] = Field(
+        default_factory=lambda: ["BTC-EUR", "ETH-EUR", "SOL-EUR", "XRP-EUR", "BTC-USD", "ETH-USD", "SOL-USD", "XRP-USD"]
+    )
     browser: BrowserConfig = Field(default_factory=BrowserConfig)
     live_trading: LiveTradingConfig = Field(default_factory=LiveTradingConfig)
     live_risk_limits: LiveRiskLimits = Field(default_factory=LiveRiskLimits)
@@ -142,6 +202,7 @@ class AppConfig(BaseModel):
     strategy: StrategyConfig = Field(default_factory=StrategyConfig)
     storage: StorageConfig = Field(default_factory=StorageConfig)
     dashboard: DashboardConfig = Field(default_factory=DashboardConfig)
+    dual_paper: DualPaperConfig = Field(default_factory=DualPaperConfig)
     project_root: Path = Field(default_factory=lambda: Path(__file__).resolve().parent.parent)
 
     @model_validator(mode="after")

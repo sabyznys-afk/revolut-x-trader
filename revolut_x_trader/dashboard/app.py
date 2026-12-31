@@ -9,6 +9,7 @@ from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 
 from revolut_x_trader.config import AppConfig, load_config
+from revolut_x_trader.engine.dual_paper import DualPaperEngine
 from revolut_x_trader.engine.orchestrator import TradingOrchestrator
 from revolut_x_trader.evaluation.evaluator import PerformanceEvaluator
 from revolut_x_trader.risk.guardrails import RiskManager
@@ -29,21 +30,28 @@ class CycleRequest(BaseModel):
     use_ai: bool = False
 
 
+class DualPaperResetRequest(BaseModel):
+    account_id: str
+    confirm_account_id: str
+
+
 def create_app(config: Optional[AppConfig] = None) -> FastAPI:
     cfg = config or load_config()
     db = Database(cfg.resolve_path(cfg.storage.database_path))
     risk = RiskManager(cfg, db)
     evaluator = PerformanceEvaluator(db)
     orch = TradingOrchestrator(cfg, db)
+    dual_paper = DualPaperEngine(cfg, db)
 
     templates_dir = Path(__file__).resolve().parent / "templates"
     templates = Jinja2Templates(directory=str(templates_dir))
 
-    app = FastAPI(title="Revolut X Autonomous Browser Trader", version="2.0.0")
+    app = FastAPI(title="Revolut X Autonomous Browser Trader", version="3.0.0")
     app.state.config = cfg
     app.state.db = db
     app.state.risk = risk
     app.state.orch = orch
+    app.state.dual_paper = dual_paper
 
     def _system_status() -> dict[str, Any]:
         stopped, stop_reason = risk.is_emergency_stopped()
@@ -215,5 +223,22 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
     async def api_cycle(req: CycleRequest):
         res = orch.run_cycle(mode=req.mode, skip_news_fetch=req.skip_news, use_ai=req.use_ai)
         return res
+
+    # --- Phase 3: Dual Paper Portfolio Endpoints ---
+    @app.get("/api/dual-paper")
+    async def api_dual_paper():
+        return dual_paper.get_comparison_summary()
+
+    @app.post("/api/dual-paper/cycle")
+    async def api_dual_paper_cycle(req: CycleRequest):
+        return dual_paper.run_shared_cycle(skip_news_fetch=req.skip_news, use_ai=req.use_ai)
+
+    @app.post("/api/dual-paper/reset")
+    async def api_dual_paper_reset(req: DualPaperResetRequest):
+        try:
+            acct = dual_paper.reset_account(req.account_id, req.confirm_account_id)
+            return {"reset": acct.account_id, "cash_eur": acct.cash_eur}
+        except (ValueError, KeyError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
 
     return app

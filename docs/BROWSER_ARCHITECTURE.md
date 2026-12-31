@@ -28,6 +28,7 @@ This document records the **verified** capabilities and boundaries of Google Ant
   - Order types tablist (`Order types`): tabs `Market`, `Limit`, `More`
   - Inputs: `getByLabel('Quote currency')`, `getByLabel('Base currency')`, `getByRole('slider', { name: 'Amount' })`
   - Summary groups: `Quantity`, `Reference price` (`Market` tab), `Execution` (`Allow-Taker`) + `Time in force` (`Good-till-Canceled`) (`Limit` tab), `Amount`, `TP/SL`
+  - **Live EUR pairs verified (`2026-12-31`):** `BTC-EUR` (`€46,729.30`, `0.03%` spread), `ETH-EUR` (`€1,507.87`, `0.03%` spread), `SOL-EUR` (`€56.325`, `0.04%` spread), and `XRP-EUR` (`€0.7016`, `0.07%` spread) are all available under the `EUR` selector tab and `/trade/*-EUR` routes. Unauthenticated Market Buy forms display no explicit minimum order text (`placeholder="€0"`).
 
 ## 3. Credit-Minimizing Execution Bridge
 

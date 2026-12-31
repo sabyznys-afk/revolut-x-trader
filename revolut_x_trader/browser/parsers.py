@@ -46,11 +46,11 @@ def parse_ticker_heading(h1_text: str) -> dict[str, Optional[float]]:
     }
 
     def _extract_value(label: str) -> Optional[float]:
-        # Revolut X renders "$49,083.80 Last price $49,092.15 Index price" (value BEFORE label)
-        m_before = re.search(rf"([+-]?\$?\d[\d,]*(?:\.\d+)?%?)\s*{re.escape(label)}", text, re.IGNORECASE)
+        # Revolut X renders "€46,729.30 Last price" or "$49,083.80 Last price" (value BEFORE label)
+        m_before = re.search(rf"([+-]?[€$£]?\d[\d,]*(?:\.\d+)?%?)\s*{re.escape(label)}", text, re.IGNORECASE)
         if m_before:
             return parse_number(m_before.group(1))
-        m_after = re.search(rf"{re.escape(label)}[^0-9+\-]*([+-]?\$?\d[\d,]*(?:\.\d+)?%?)", text, re.IGNORECASE)
+        m_after = re.search(rf"{re.escape(label)}[^0-9+\-]*([+-]?[€$£]?\d[\d,]*(?:\.\d+)?%?)", text, re.IGNORECASE)
         if m_after:
             return parse_number(m_after.group(1))
         return None

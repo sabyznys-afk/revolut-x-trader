@@ -9,10 +9,18 @@ from revolut_x_trader.models import (
     BrowserJob,
     Candle,
     EvaluationReport,
+    FxRate,
     MarketSnapshot,
     NewsEvent,
     OrderRecord,
     OrderTransitionRecord,
+    PaperAccountOrder,
+    PaperAccountPosition,
+    PaperAccountRecord,
+    PaperAccountTrade,
+    PaperDecisionRecord,
+    PaperEquityPoint,
+    PaperSessionRecord,
     PortfolioState,
     Position,
     ReconciliationReport,
@@ -322,6 +330,164 @@ CREATE TABLE IF NOT EXISTS http_cache (
     last_modified TEXT,
     updated_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS fx_rates (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    pair TEXT NOT NULL,
+    rate REAL NOT NULL,
+    bid REAL,
+    ask REAL,
+    source TEXT NOT NULL,
+    fetched_at TEXT NOT NULL,
+    available INTEGER NOT NULL DEFAULT 1
+);
+CREATE INDEX IF NOT EXISTS idx_fx_pair_ts ON fx_rates(pair, fetched_at DESC);
+
+CREATE TABLE IF NOT EXISTS paper_sessions (
+    id TEXT PRIMARY KEY,
+    strategy_name TEXT NOT NULL,
+    accounts_json TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    ends_at TEXT NOT NULL,
+    status TEXT NOT NULL,
+    notes TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS paper_accounts (
+    account_id TEXT PRIMARY KEY,
+    label TEXT NOT NULL DEFAULT '',
+    session_id TEXT,
+    strategy_name TEXT NOT NULL,
+    base_currency TEXT NOT NULL DEFAULT 'EUR',
+    starting_capital_eur REAL NOT NULL,
+    cash_eur REAL NOT NULL,
+    peak_equity_eur REAL NOT NULL,
+    max_drawdown_pct REAL NOT NULL DEFAULT 0.0,
+    total_fees_eur REAL NOT NULL DEFAULT 0.0,
+    total_fx_costs_eur REAL NOT NULL DEFAULT 0.0,
+    realized_pnl_eur REAL NOT NULL DEFAULT 0.0,
+    crypto_pnl_eur REAL NOT NULL DEFAULT 0.0,
+    fx_pnl_eur REAL NOT NULL DEFAULT 0.0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS paper_account_positions (
+    account_id TEXT NOT NULL,
+    pair TEXT NOT NULL,
+    quote_currency TEXT NOT NULL DEFAULT 'EUR',
+    quantity_base REAL NOT NULL,
+    avg_entry_price_quote REAL NOT NULL,
+    avg_entry_price_eur REAL NOT NULL,
+    entry_eur_usd_rate REAL NOT NULL DEFAULT 1.0,
+    current_price_quote REAL NOT NULL,
+    current_price_eur REAL NOT NULL,
+    unrealized_pnl_eur REAL NOT NULL DEFAULT 0.0,
+    unrealized_crypto_pnl_eur REAL NOT NULL DEFAULT 0.0,
+    unrealized_fx_pnl_eur REAL NOT NULL DEFAULT 0.0,
+    cost_basis_eur REAL NOT NULL DEFAULT 0.0,
+    stop_loss_quote REAL,
+    take_profit_quote REAL,
+    opened_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (account_id, pair)
+);
+
+CREATE TABLE IF NOT EXISTS paper_account_orders (
+    id TEXT PRIMARY KEY,
+    account_id TEXT NOT NULL,
+    session_id TEXT,
+    signal_id TEXT,
+    idempotency_key TEXT UNIQUE NOT NULL,
+    strategy_name TEXT NOT NULL,
+    pair TEXT NOT NULL,
+    quote_currency TEXT NOT NULL DEFAULT 'EUR',
+    side TEXT NOT NULL,
+    order_type TEXT NOT NULL,
+    requested_qty_base REAL NOT NULL,
+    executed_qty_base REAL NOT NULL DEFAULT 0.0,
+    price_quote REAL NOT NULL,
+    price_eur REAL NOT NULL,
+    fx_rate_used REAL NOT NULL DEFAULT 1.0,
+    fx_source TEXT NOT NULL DEFAULT 'native_eur',
+    notional_eur REAL NOT NULL DEFAULT 0.0,
+    fee_eur REAL NOT NULL DEFAULT 0.0,
+    fx_cost_eur REAL NOT NULL DEFAULT 0.0,
+    slippage_bps REAL NOT NULL DEFAULT 0.0,
+    status TEXT NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_pord_acct ON paper_account_orders(account_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS paper_account_trades (
+    id TEXT PRIMARY KEY,
+    account_id TEXT NOT NULL,
+    order_id TEXT NOT NULL,
+    signal_id TEXT,
+    strategy_name TEXT NOT NULL,
+    pair TEXT NOT NULL,
+    quote_currency TEXT NOT NULL DEFAULT 'EUR',
+    side TEXT NOT NULL,
+    quantity_base REAL NOT NULL,
+    entry_price_quote REAL NOT NULL,
+    exit_price_quote REAL,
+    entry_price_eur REAL NOT NULL,
+    exit_price_eur REAL,
+    entry_fx_rate REAL NOT NULL DEFAULT 1.0,
+    exit_fx_rate REAL,
+    fx_source TEXT NOT NULL DEFAULT 'native_eur',
+    notional_eur REAL NOT NULL DEFAULT 0.0,
+    fee_eur REAL NOT NULL DEFAULT 0.0,
+    fx_cost_eur REAL NOT NULL DEFAULT 0.0,
+    total_pnl_eur REAL NOT NULL DEFAULT 0.0,
+    crypto_pnl_eur REAL NOT NULL DEFAULT 0.0,
+    fx_pnl_eur REAL NOT NULL DEFAULT 0.0,
+    pnl_pct REAL NOT NULL DEFAULT 0.0,
+    status TEXT NOT NULL,
+    opened_at TEXT NOT NULL,
+    closed_at TEXT,
+    reason TEXT NOT NULL DEFAULT ''
+);
+CREATE INDEX IF NOT EXISTS idx_ptrd_acct ON paper_account_trades(account_id, opened_at DESC);
+
+CREATE TABLE IF NOT EXISTS paper_account_decisions (
+    id TEXT PRIMARY KEY,
+    account_id TEXT NOT NULL,
+    session_id TEXT,
+    signal_id TEXT,
+    strategy_name TEXT NOT NULL,
+    pair TEXT NOT NULL,
+    side TEXT NOT NULL DEFAULT 'NONE',
+    decision TEXT NOT NULL,
+    intended_allocation_eur REAL NOT NULL DEFAULT 0.0,
+    executable_allocation_eur REAL NOT NULL DEFAULT 0.0,
+    estimated_fee_eur REAL NOT NULL DEFAULT 0.0,
+    estimated_round_trip_cost_eur REAL NOT NULL DEFAULT 0.0,
+    remaining_cash_eur REAL NOT NULL DEFAULT 0.0,
+    risk_eur REAL NOT NULL DEFAULT 0.0,
+    fx_rate_used REAL,
+    fx_source TEXT NOT NULL DEFAULT '',
+    reason TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_pdec_acct ON paper_account_decisions(account_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS paper_equity_curve (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id TEXT NOT NULL,
+    session_id TEXT,
+    timestamp TEXT NOT NULL,
+    equity_eur REAL NOT NULL,
+    cash_eur REAL NOT NULL,
+    invested_eur REAL NOT NULL,
+    realized_pnl_eur REAL NOT NULL,
+    unrealized_pnl_eur REAL NOT NULL,
+    drawdown_pct REAL NOT NULL,
+    fx_available INTEGER NOT NULL DEFAULT 1,
+    fx_rate_used REAL
+);
+CREATE INDEX IF NOT EXISTS idx_peq_acct ON paper_equity_curve(account_id, id ASC);
 """
 
 _IN_FLIGHT_STATES = (
@@ -1613,3 +1779,389 @@ class Database:
             )
             for r in rows
         ]
+
+    # --- Phase 3: FX Rates & Independent Dual Paper Portfolio Ledgers ---
+    def save_fx_rate(self, fx: FxRate) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO fx_rates(pair, rate, bid, ask, source, fetched_at, available)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (fx.pair.upper(), fx.rate, fx.bid, fx.ask, fx.source, fx.fetched_at, int(fx.available)),
+            )
+            conn.commit()
+
+    def get_latest_fx_rate(self, pair: str = "EUR/USD") -> Optional[FxRate]:
+        with self.connect() as conn:
+            r = conn.execute(
+                "SELECT * FROM fx_rates WHERE pair = ? ORDER BY fetched_at DESC, id DESC LIMIT 1",
+                (pair.upper(),),
+            ).fetchone()
+        if not r:
+            return None
+        return FxRate(
+            pair=r["pair"],
+            rate=r["rate"],
+            bid=r["bid"],
+            ask=r["ask"],
+            source=r["source"],
+            fetched_at=r["fetched_at"],
+            available=bool(r["available"]),
+        )
+
+    def save_paper_session(self, session: PaperSessionRecord) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO paper_sessions(id, strategy_name, accounts_json, started_at, ends_at, status, notes)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    session.id,
+                    session.strategy_name,
+                    json.dumps(session.accounts),
+                    session.started_at,
+                    session.ends_at,
+                    session.status,
+                    session.notes,
+                ),
+            )
+            conn.commit()
+
+    def get_active_paper_session(self) -> Optional[PaperSessionRecord]:
+        with self.connect() as conn:
+            r = conn.execute(
+                "SELECT * FROM paper_sessions WHERE status = 'ACTIVE' ORDER BY started_at DESC LIMIT 1"
+            ).fetchone()
+        if not r:
+            return None
+        return PaperSessionRecord(
+            id=r["id"],
+            strategy_name=r["strategy_name"],
+            accounts=json.loads(r["accounts_json"]),
+            started_at=r["started_at"],
+            ends_at=r["ends_at"],
+            status=r["status"],
+            notes=r["notes"],
+        )
+
+    def save_paper_account(self, acct: PaperAccountRecord) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO paper_accounts(
+                    account_id, label, session_id, strategy_name, base_currency,
+                    starting_capital_eur, cash_eur, peak_equity_eur, max_drawdown_pct,
+                    total_fees_eur, total_fx_costs_eur, realized_pnl_eur, crypto_pnl_eur,
+                    fx_pnl_eur, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    acct.account_id,
+                    acct.label,
+                    acct.session_id,
+                    acct.strategy_name,
+                    acct.base_currency,
+                    acct.starting_capital_eur,
+                    acct.cash_eur,
+                    acct.peak_equity_eur,
+                    acct.max_drawdown_pct,
+                    acct.total_fees_eur,
+                    acct.total_fx_costs_eur,
+                    acct.realized_pnl_eur,
+                    acct.crypto_pnl_eur,
+                    acct.fx_pnl_eur,
+                    acct.created_at,
+                    acct.updated_at,
+                ),
+            )
+            conn.commit()
+
+    def get_paper_account(self, account_id: str) -> Optional[PaperAccountRecord]:
+        with self.connect() as conn:
+            r = conn.execute("SELECT * FROM paper_accounts WHERE account_id = ?", (account_id,)).fetchone()
+        return PaperAccountRecord(**dict(r)) if r else None
+
+    def upsert_paper_position(self, pos: PaperAccountPosition) -> None:
+        with self.connect() as conn:
+            if abs(pos.quantity_base) <= 1e-12:
+                conn.execute(
+                    "DELETE FROM paper_account_positions WHERE account_id = ? AND pair = ?",
+                    (pos.account_id, pos.pair.upper()),
+                )
+            else:
+                conn.execute(
+                    """
+                    INSERT OR REPLACE INTO paper_account_positions(
+                        account_id, pair, quote_currency, quantity_base,
+                        avg_entry_price_quote, avg_entry_price_eur, entry_eur_usd_rate,
+                        current_price_quote, current_price_eur, unrealized_pnl_eur,
+                        unrealized_crypto_pnl_eur, unrealized_fx_pnl_eur, cost_basis_eur,
+                        stop_loss_quote, take_profit_quote, opened_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        pos.account_id,
+                        pos.pair.upper(),
+                        pos.quote_currency.upper(),
+                        pos.quantity_base,
+                        pos.avg_entry_price_quote,
+                        pos.avg_entry_price_eur,
+                        pos.entry_eur_usd_rate,
+                        pos.current_price_quote,
+                        pos.current_price_eur,
+                        pos.unrealized_pnl_eur,
+                        pos.unrealized_crypto_pnl_eur,
+                        pos.unrealized_fx_pnl_eur,
+                        pos.cost_basis_eur,
+                        pos.stop_loss_quote,
+                        pos.take_profit_quote,
+                        pos.opened_at,
+                        pos.updated_at,
+                    ),
+                )
+            conn.commit()
+
+    def list_paper_positions(self, account_id: str) -> list[PaperAccountPosition]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM paper_account_positions WHERE account_id = ? ORDER BY pair ASC",
+                (account_id,),
+            ).fetchall()
+        return [PaperAccountPosition(**dict(r)) for r in rows]
+
+    def save_paper_order(self, order: PaperAccountOrder) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO paper_account_orders(
+                    id, account_id, session_id, signal_id, idempotency_key, strategy_name,
+                    pair, quote_currency, side, order_type, requested_qty_base, executed_qty_base,
+                    price_quote, price_eur, fx_rate_used, fx_source, notional_eur, fee_eur,
+                    fx_cost_eur, slippage_bps, status, reason, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    order.id, order.account_id, order.session_id, order.signal_id, order.idempotency_key,
+                    order.strategy_name, order.pair.upper(), order.quote_currency.upper(), order.side,
+                    order.order_type, order.requested_qty_base, order.executed_qty_base, order.price_quote,
+                    order.price_eur, order.fx_rate_used, order.fx_source, order.notional_eur, order.fee_eur,
+                    order.fx_cost_eur, order.slippage_bps, order.status, order.reason, order.created_at,
+                ),
+            )
+            conn.commit()
+
+    def save_paper_order_atomic(self, order: PaperAccountOrder) -> bool:
+        conn = self.connect()
+        try:
+            conn.isolation_level = None
+            conn.execute("BEGIN IMMEDIATE")
+            exists = conn.execute(
+                "SELECT 1 FROM paper_account_orders WHERE idempotency_key = ? LIMIT 1",
+                (order.idempotency_key,),
+            ).fetchone()
+            if exists:
+                conn.execute("ROLLBACK")
+                return False
+            conn.execute(
+                """
+                INSERT INTO paper_account_orders(
+                    id, account_id, session_id, signal_id, idempotency_key, strategy_name,
+                    pair, quote_currency, side, order_type, requested_qty_base, executed_qty_base,
+                    price_quote, price_eur, fx_rate_used, fx_source, notional_eur, fee_eur,
+                    fx_cost_eur, slippage_bps, status, reason, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    order.id, order.account_id, order.session_id, order.signal_id, order.idempotency_key,
+                    order.strategy_name, order.pair.upper(), order.quote_currency.upper(), order.side,
+                    order.order_type, order.requested_qty_base, order.executed_qty_base, order.price_quote,
+                    order.price_eur, order.fx_rate_used, order.fx_source, order.notional_eur, order.fee_eur,
+                    order.fx_cost_eur, order.slippage_bps, order.status, order.reason, order.created_at,
+                ),
+            )
+            conn.execute("COMMIT")
+            return True
+        except sqlite3.IntegrityError:
+            try:
+                conn.execute("ROLLBACK")
+            except Exception:
+                pass
+            return False
+        finally:
+            conn.close()
+
+    def list_paper_orders(self, account_id: str, limit: int = 100) -> list[PaperAccountOrder]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM paper_account_orders WHERE account_id = ? ORDER BY created_at DESC LIMIT ?",
+                (account_id, limit),
+            ).fetchall()
+        return [PaperAccountOrder(**dict(r)) for r in rows]
+
+    def get_last_paper_order_time(self, account_id: str, pair: str) -> Optional[str]:
+        with self.connect() as conn:
+            r = conn.execute(
+                "SELECT created_at FROM paper_account_orders WHERE account_id = ? AND pair = ? ORDER BY created_at DESC LIMIT 1",
+                (account_id, pair.upper()),
+            ).fetchone()
+        return r["created_at"] if r else None
+
+    def save_paper_trade(self, trade: PaperAccountTrade) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO paper_account_trades(
+                    id, account_id, order_id, signal_id, strategy_name, pair, quote_currency,
+                    side, quantity_base, entry_price_quote, exit_price_quote, entry_price_eur,
+                    exit_price_eur, entry_fx_rate, exit_fx_rate, fx_source, notional_eur,
+                    fee_eur, fx_cost_eur, total_pnl_eur, crypto_pnl_eur, fx_pnl_eur,
+                    pnl_pct, status, opened_at, closed_at, reason
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    trade.id, trade.account_id, trade.order_id, trade.signal_id, trade.strategy_name,
+                    trade.pair.upper(), trade.quote_currency.upper(), trade.side, trade.quantity_base,
+                    trade.entry_price_quote, trade.exit_price_quote, trade.entry_price_eur, trade.exit_price_eur,
+                    trade.entry_fx_rate, trade.exit_fx_rate, trade.fx_source, trade.notional_eur,
+                    trade.fee_eur, trade.fx_cost_eur, trade.total_pnl_eur, trade.crypto_pnl_eur,
+                    trade.fx_pnl_eur, trade.pnl_pct, trade.status, trade.opened_at, trade.closed_at, trade.reason,
+                ),
+            )
+            conn.commit()
+
+    def list_paper_trades(self, account_id: str, limit: int = 100) -> list[PaperAccountTrade]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM paper_account_trades WHERE account_id = ? ORDER BY opened_at DESC LIMIT ?",
+                (account_id, limit),
+            ).fetchall()
+        return [PaperAccountTrade(**dict(r)) for r in rows]
+
+    def get_paper_daily_realized_pnl_eur(self, account_id: str, day_prefix: str) -> float:
+        with self.connect() as conn:
+            closed_r = conn.execute(
+                "SELECT COALESCE(SUM(total_pnl_eur), 0.0) AS total FROM paper_account_trades WHERE account_id = ? AND status = 'CLOSED' AND closed_at LIKE ?",
+                (account_id, f"{day_prefix}%"),
+            ).fetchone()
+            buy_fee_r = conn.execute(
+                "SELECT COALESCE(SUM(fee_eur + fx_cost_eur), 0.0) AS fees FROM paper_account_trades WHERE account_id = ? AND side = 'BUY' AND opened_at LIKE ?",
+                (account_id, f"{day_prefix}%"),
+            ).fetchone()
+        return float((closed_r["total"] if closed_r else 0.0) - (buy_fee_r["fees"] if buy_fee_r else 0.0))
+
+    def save_paper_decision(self, dec: PaperDecisionRecord) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO paper_account_decisions(
+                    id, account_id, session_id, signal_id, strategy_name, pair, side, decision,
+                    intended_allocation_eur, executable_allocation_eur, estimated_fee_eur,
+                    estimated_round_trip_cost_eur, remaining_cash_eur, risk_eur,
+                    fx_rate_used, fx_source, reason, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    dec.id, dec.account_id, dec.session_id, dec.signal_id, dec.strategy_name,
+                    dec.pair.upper(), dec.side, dec.decision, dec.intended_allocation_eur,
+                    dec.executable_allocation_eur, dec.estimated_fee_eur, dec.estimated_round_trip_cost_eur,
+                    dec.remaining_cash_eur, dec.risk_eur, dec.fx_rate_used, dec.fx_source, dec.reason, dec.created_at,
+                ),
+            )
+            conn.commit()
+
+    def list_paper_decisions(self, account_id: str, limit: int = 100) -> list[PaperDecisionRecord]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM paper_account_decisions WHERE account_id = ? ORDER BY created_at DESC LIMIT ?",
+                (account_id, limit),
+            ).fetchall()
+        return [PaperDecisionRecord(**dict(r)) for r in rows]
+
+    def append_paper_equity_point(self, pt: PaperEquityPoint) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO paper_equity_curve(
+                    account_id, session_id, timestamp, equity_eur, cash_eur, invested_eur,
+                    realized_pnl_eur, unrealized_pnl_eur, drawdown_pct, fx_available, fx_rate_used
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    pt.account_id, pt.session_id, pt.timestamp, pt.equity_eur, pt.cash_eur,
+                    pt.invested_eur, pt.realized_pnl_eur, pt.unrealized_pnl_eur, pt.drawdown_pct,
+                    int(pt.fx_available), pt.fx_rate_used,
+                ),
+            )
+            conn.commit()
+
+    def list_paper_equity_curve(self, account_id: str, limit: int = 200) -> list[PaperEquityPoint]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM (SELECT * FROM paper_equity_curve WHERE account_id = ? ORDER BY id DESC LIMIT ?) ORDER BY id ASC",
+                (account_id, limit),
+            ).fetchall()
+        out: list[PaperEquityPoint] = []
+        for r in rows:
+            d = dict(r)
+            d["fx_available"] = bool(d["fx_available"])
+            out.append(PaperEquityPoint(**d))
+        return out
+
+    def reset_paper_account(
+        self,
+        account_id: str,
+        confirm_account_id: str,
+        starting_capital_eur: float,
+        label: str = "",
+        strategy_name: str = "PAPER_TREND_V1",
+        session_id: Optional[str] = None,
+    ) -> PaperAccountRecord:
+        if account_id != confirm_account_id:
+            raise ValueError("Confirmation mismatch: refusing to reset paper account.")
+        now = utc_now_iso()
+        with self.connect() as conn:
+            conn.execute("DELETE FROM paper_account_positions WHERE account_id = ?", (account_id,))
+            conn.execute("DELETE FROM paper_account_orders WHERE account_id = ?", (account_id,))
+            conn.execute("DELETE FROM paper_account_trades WHERE account_id = ?", (account_id,))
+            conn.execute("DELETE FROM paper_account_decisions WHERE account_id = ?", (account_id,))
+            conn.execute("DELETE FROM paper_equity_curve WHERE account_id = ?", (account_id,))
+            acct = PaperAccountRecord(
+                account_id=account_id,
+                label=label or account_id,
+                session_id=session_id,
+                strategy_name=strategy_name,
+                base_currency="EUR",
+                starting_capital_eur=starting_capital_eur,
+                cash_eur=starting_capital_eur,
+                peak_equity_eur=starting_capital_eur,
+                created_at=now,
+                updated_at=now,
+            )
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO paper_accounts(
+                    account_id, label, session_id, strategy_name, base_currency,
+                    starting_capital_eur, cash_eur, peak_equity_eur, max_drawdown_pct,
+                    total_fees_eur, total_fx_costs_eur, realized_pnl_eur, crypto_pnl_eur,
+                    fx_pnl_eur, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    acct.account_id, acct.label, acct.session_id, acct.strategy_name, acct.base_currency,
+                    acct.starting_capital_eur, acct.cash_eur, acct.peak_equity_eur, 0.0,
+                    0.0, 0.0, 0.0, 0.0, 0.0, acct.created_at, acct.updated_at,
+                ),
+            )
+            conn.execute(
+                """
+                INSERT INTO paper_equity_curve(
+                    account_id, session_id, timestamp, equity_eur, cash_eur, invested_eur,
+                    realized_pnl_eur, unrealized_pnl_eur, drawdown_pct, fx_available, fx_rate_used
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (account_id, session_id, now, starting_capital_eur, starting_capital_eur, 0.0, 0.0, 0.0, 0.0, 1, 1.0),
+            )
+            conn.commit()
+        return acct

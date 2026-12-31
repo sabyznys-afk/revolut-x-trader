@@ -9,6 +9,10 @@
 mode: RESEARCH # RESEARCH | PAPER | LIVE
 
 allowed_pairs:
+  - BTC-EUR
+  - ETH-EUR
+  - SOL-EUR
+  - XRP-EUR
   - BTC-USD
   - ETH-USD
   - SOL-USD
@@ -109,3 +113,57 @@ dashboard:
   host: "127.0.0.1"
   port: 8787
   auto_refresh_seconds: 15
+
+# PHASE 3: DUAL PAPER PORTFOLIO EXPERIMENT (PAPER_LARGE + PAPER_SMALL)
+# Both accounts run the exact same PAPER_TREND_V1 strategy on real-time Revolut X observations.
+# Zero real orders; independent ledgers, balances, risk limits, and reports in EUR.
+dual_paper:
+  enabled: true
+  strategy_name: "PAPER_TREND_V1"
+  session_days: 7
+  base_currency: "EUR"
+  pairs:
+    - BTC-EUR
+    - ETH-EUR
+    - SOL-EUR
+    - XRP-EUR
+  reports_dir: "data/reports/daily"
+  accounts:
+    PAPER_LARGE:
+      account_id: "PAPER_LARGE"
+      label: "PAPER LARGE (Benchmark)"
+      starting_capital_eur: 10000.0
+      target_risk_per_trade_pct: 0.5
+      max_position_pct: 20.0
+      max_total_exposure_pct: 70.0
+      max_concurrent_positions: 3
+      max_daily_loss_pct: 2.0
+    PAPER_SMALL:
+      account_id: "PAPER_SMALL"
+      label: "PAPER SMALL (Limited Capital)"
+      starting_capital_eur: 500.0
+      target_risk_per_trade_pct: 0.5
+      max_position_pct: 20.0
+      max_total_exposure_pct: 70.0
+      max_concurrent_positions: 3
+      max_daily_loss_pct: 2.0
+  fx:
+    fx_spread_bps: 15.0
+    cache_ttl_seconds: 300
+    max_rate_age_seconds: 86400
+    request_timeout_seconds: 6
+  execution_rules:
+    min_order_eur: 10.0
+    qty_steps:
+      BTC: 0.00001
+      ETH: 0.0001
+      SOL: 0.001
+      XRP: 0.1
+    fee_rounding_decimals: 4
+    taker_fee_bps: 9.0
+    maker_fee_bps: 0.0
+    slippage_bps: 2.0
+    max_spread_pct: 0.35
+    max_cost_to_risk_ratio: 0.35
+    cooldown_seconds: 300
+    max_fill_fraction: 1.0

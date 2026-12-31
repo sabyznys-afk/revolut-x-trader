@@ -13,6 +13,10 @@ logger = logging.getLogger("revolut_x_trader.market.data_feed")
 # Strictly read-only public OHLCV history mapping for technical indicator warm-up (EMA/RSI/MACD/ATR).
 # NEVER used for order execution — Revolut X browser UI is the sole trading interface.
 _KRAKEN_PAIR_MAP = {
+    "BTC-EUR": "XBTEUR",
+    "ETH-EUR": "ETHEUR",
+    "SOL-EUR": "SOLEUR",
+    "XRP-EUR": "XRPEUR",
     "BTC-USD": "XBTUSD",
     "ETH-USD": "ETHUSD",
     "SOL-USD": "SOLUSD",

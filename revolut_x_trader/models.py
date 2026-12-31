@@ -399,3 +399,168 @@ class BrowserJob(BaseModel):
     error: Optional[str] = None
     created_at: str = Field(default_factory=utc_now_iso)
     completed_at: Optional[str] = None
+
+
+# --- Phase 3: Dual Paper Portfolio Models ---
+class FxRate(BaseModel):
+    pair: str = "EUR/USD"
+    rate: float  # USD per 1 EUR (e.g. 1.0535)
+    bid: Optional[float] = None
+    ask: Optional[float] = None
+    source: str
+    fetched_at: str = Field(default_factory=utc_now_iso)
+    available: bool = True
+
+
+class PaperSessionRecord(BaseModel):
+    id: str = Field(default_factory=lambda: new_id("psess"))
+    strategy_name: str = "PAPER_TREND_V1"
+    accounts: list[str] = Field(default_factory=lambda: ["PAPER_LARGE", "PAPER_SMALL"])
+    started_at: str = Field(default_factory=utc_now_iso)
+    ends_at: str
+    status: Literal["ACTIVE", "COMPLETED", "PAUSED"] = "ACTIVE"
+    notes: str = ""
+
+
+class PaperAccountRecord(BaseModel):
+    account_id: str
+    label: str = ""
+    session_id: Optional[str] = None
+    strategy_name: str = "PAPER_TREND_V1"
+    base_currency: str = "EUR"
+    starting_capital_eur: float
+    cash_eur: float
+    peak_equity_eur: float
+    max_drawdown_pct: float = 0.0
+    total_fees_eur: float = 0.0
+    total_fx_costs_eur: float = 0.0
+    realized_pnl_eur: float = 0.0
+    crypto_pnl_eur: float = 0.0
+    fx_pnl_eur: float = 0.0
+    created_at: str = Field(default_factory=utc_now_iso)
+    updated_at: str = Field(default_factory=utc_now_iso)
+
+
+class PaperAccountPosition(BaseModel):
+    account_id: str
+    pair: str
+    quote_currency: str = "EUR"
+    quantity_base: float
+    avg_entry_price_quote: float
+    avg_entry_price_eur: float
+    entry_eur_usd_rate: float = 1.0
+    current_price_quote: float
+    current_price_eur: float
+    unrealized_pnl_eur: float = 0.0
+    unrealized_crypto_pnl_eur: float = 0.0
+    unrealized_fx_pnl_eur: float = 0.0
+    cost_basis_eur: float = 0.0
+    stop_loss_quote: Optional[float] = None
+    take_profit_quote: Optional[float] = None
+    opened_at: str = Field(default_factory=utc_now_iso)
+    updated_at: str = Field(default_factory=utc_now_iso)
+
+
+class PaperAccountOrder(BaseModel):
+    id: str = Field(default_factory=lambda: new_id("pord"))
+    account_id: str
+    session_id: Optional[str] = None
+    signal_id: Optional[str] = None
+    idempotency_key: str
+    strategy_name: str = "PAPER_TREND_V1"
+    pair: str
+    quote_currency: str = "EUR"
+    side: Literal["BUY", "SELL"]
+    order_type: Literal["market", "limit"] = "market"
+    requested_qty_base: float
+    executed_qty_base: float = 0.0
+    price_quote: float
+    price_eur: float
+    fx_rate_used: float = 1.0
+    fx_source: str = "native_eur"
+    notional_eur: float = 0.0
+    fee_eur: float = 0.0
+    fx_cost_eur: float = 0.0
+    slippage_bps: float = 0.0
+    status: Literal["OPEN", "PARTIALLY_FILLED", "FILLED", "CANCELLED", "REJECTED", "SKIPPED"] = "FILLED"
+    reason: str = ""
+    created_at: str = Field(default_factory=utc_now_iso)
+
+
+class PaperAccountTrade(BaseModel):
+    id: str = Field(default_factory=lambda: new_id("ptrd"))
+    account_id: str
+    order_id: str
+    signal_id: Optional[str] = None
+    strategy_name: str = "PAPER_TREND_V1"
+    pair: str
+    quote_currency: str = "EUR"
+    side: Literal["BUY", "SELL"]
+    quantity_base: float
+    entry_price_quote: float
+    exit_price_quote: Optional[float] = None
+    entry_price_eur: float
+    exit_price_eur: Optional[float] = None
+    entry_fx_rate: float = 1.0
+    exit_fx_rate: Optional[float] = None
+    fx_source: str = "native_eur"
+    notional_eur: float = 0.0
+    fee_eur: float = 0.0
+    fx_cost_eur: float = 0.0
+    total_pnl_eur: float = 0.0
+    crypto_pnl_eur: float = 0.0
+    fx_pnl_eur: float = 0.0
+    pnl_pct: float = 0.0
+    status: Literal["OPEN", "CLOSED"] = "OPEN"
+    opened_at: str = Field(default_factory=utc_now_iso)
+    closed_at: Optional[str] = None
+    reason: str = ""
+
+
+class PaperDecisionRecord(BaseModel):
+    id: str = Field(default_factory=lambda: new_id("pdec"))
+    account_id: str
+    session_id: Optional[str] = None
+    signal_id: Optional[str] = None
+    strategy_name: str = "PAPER_TREND_V1"
+    pair: str
+    side: str = "NONE"
+    decision: Literal[
+        "EXECUTED",
+        "PARTIALLY_EXECUTED",
+        "SKIPPED_INSUFFICIENT_CAPITAL",
+        "SKIPPED_MIN_ORDER",
+        "SKIPPED_RISK_LIMIT",
+        "SKIPPED_COOLDOWN",
+        "SKIPPED_UNECONOMICAL_FEES",
+        "SKIPPED_SPOT_INVENTORY",
+        "SKIPPED_FX_UNAVAILABLE",
+        "SKIPPED_CONFLICT",
+        "SKIPPED_SPREAD",
+        "NO_SIGNAL",
+    ]
+    intended_allocation_eur: float = 0.0
+    executable_allocation_eur: float = 0.0
+    estimated_fee_eur: float = 0.0
+    estimated_round_trip_cost_eur: float = 0.0
+    remaining_cash_eur: float = 0.0
+    risk_eur: float = 0.0
+    fx_rate_used: Optional[float] = None
+    fx_source: str = ""
+    reason: str = ""
+    created_at: str = Field(default_factory=utc_now_iso)
+
+
+class PaperEquityPoint(BaseModel):
+    id: Optional[int] = None
+    account_id: str
+    session_id: Optional[str] = None
+    timestamp: str = Field(default_factory=utc_now_iso)
+    equity_eur: float
+    cash_eur: float
+    invested_eur: float
+    realized_pnl_eur: float
+    unrealized_pnl_eur: float
+    drawdown_pct: float
+    fx_available: bool = True
+    fx_rate_used: Optional[float] = None
