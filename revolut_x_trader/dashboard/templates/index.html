@@ -1,0 +1,315 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Revolut X Autonomous Browser Trader</title>
+  <style>
+    :root {
+      --bg: #0b0e14;
+      --panel: #131924;
+      --border: #253046;
+      --text: #e6ecf5;
+      --muted: #8a9ab5;
+      --green: #22c55e;
+      --red: #ef4444;
+      --amber: #f59e0b;
+      --blue: #38bdf8;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg); color: var(--text); font-size: 13px;
+    }
+    header {
+      display: flex; align-items: center; justify-content: space-between; gap: 12px;
+      padding: 12px 20px; background: #0f141e; border-bottom: 1px solid var(--border);
+      position: sticky; top: 0; z-index: 10;
+    }
+    .brand { font-weight: 700; font-size: 15px; letter-spacing: 0.3px; }
+    .controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .badge {
+      display: inline-block; padding: 3px 8px; border-radius: 999px; font-size: 11px; font-weight: 600;
+      border: 1px solid var(--border); background: #1a2232;
+    }
+    .badge.ok { color: var(--green); border-color: rgba(34,197,94,.4); }
+    .badge.bad { color: var(--red); border-color: rgba(239,68,68,.5); }
+    .badge.warn { color: var(--amber); border-color: rgba(245,158,11,.45); }
+    .badge.info { color: var(--blue); border-color: rgba(56,189,248,.4); }
+    button {
+      background: #1d2638; color: var(--text); border: 1px solid var(--border);
+      border-radius: 6px; padding: 6px 10px; cursor: pointer; font-weight: 600; font-size: 12px;
+    }
+    button:hover { background: #263249; }
+    button.stop-btn {
+      background: #dc2626; border-color: #ef4444; color: #fff; font-weight: 800; padding: 7px 14px;
+    }
+    button.stop-btn:hover { background: #b91c1c; }
+    button.resume-btn { background: #14532d; border-color: #22c55e; }
+    main {
+      display: grid; grid-template-columns: repeat(12, 1fr); gap: 12px; padding: 14px 20px 30px;
+    }
+    section {
+      background: var(--panel); border: 1px solid var(--border); border-radius: 8px;
+      padding: 12px 14px; overflow: hidden;
+    }
+    .span-6 { grid-column: span 6; }
+    .span-12 { grid-column: span 12; }
+    .span-4 { grid-column: span 4; }
+    .span-8 { grid-column: span 8; }
+    @media (max-width: 1100px) { .span-6, .span-4, .span-8 { grid-column: span 12; } }
+    h2 {
+      margin: 0 0 10px; font-size: 12px; text-transform: uppercase; letter-spacing: 0.8px;
+      color: var(--muted); display: flex; justify-content: space-between; align-items: center;
+    }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid rgba(37,48,70,.6); vertical-align: top; }
+    th { color: var(--muted); font-weight: 600; }
+    .kv { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin-bottom: 8px; }
+    .card {
+      background: #0f1520; border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px;
+    }
+    .card .lbl { color: var(--muted); font-size: 11px; }
+    .card .val { font-size: 15px; font-weight: 700; margin-top: 2px; }
+    .muted { color: var(--muted); }
+    .scroll { max-height: 310px; overflow-y: auto; }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="brand">REVOLUT X — Autonomous Native-Browser Trader</div>
+    <div class="controls">
+      <span id="modeBadge" class="badge info">MODE: --</span>
+      <span id="stopBadge" class="badge ok">TRADING: ACTIVE</span>
+      <button onclick="setMode('RESEARCH')">Research</button>
+      <button onclick="setMode('PAPER')">Paper</button>
+      <button onclick="setMode('LIVE')">Live</button>
+      <button onclick="runCycle()">Run Cycle</button>
+      <button id="resumeBtn" class="resume-btn" onclick="resumeBot()" style="display:none">Resume</button>
+      <button class="stop-btn" onclick="emergencyStop()">EMERGENCY STOP</button>
+    </div>
+  </header>
+
+  <main>
+    <!-- AI OUTLOOK -->
+    <section class="span-4">
+      <h2><span>AI Outlook</span><span id="outlookRegime" class="badge">NEUTRAL</span></h2>
+      <div class="kv">
+        <div class="card"><div class="lbl">Confidence</div><div class="val" id="outlookConf">--</div></div>
+        <div class="card"><div class="lbl">Pairs Monitored</div><div class="val" id="pairCount">4</div></div>
+      </div>
+      <p id="outlookSummary" class="muted" style="margin:6px 0 10px;">Loading...</p>
+      <table>
+        <thead><tr><th>Pair</th><th>Trend</th><th>Score</th><th>RSI</th><th>Spread</th></tr></thead>
+        <tbody id="techTable"></tbody>
+      </table>
+    </section>
+
+    <!-- REVOLUT PORTFOLIO -->
+    <section class="span-8">
+      <h2><span>Revolut Portfolio & Live Browser Prices</span><span id="authBadge" class="badge warn">UNAUTHENTICATED</span></h2>
+      <div class="kv" id="portfolioKvs"></div>
+      <table>
+        <thead><tr><th>Pair</th><th>Last Price</th><th>Index</th><th>24h</th><th>Spread</th><th>Bid/Ask Depth</th><th>Updated</th></tr></thead>
+        <tbody id="snapshotTable"></tbody>
+      </table>
+    </section>
+
+    <!-- TRADING SIGNALS -->
+    <section class="span-12">
+      <h2><span>Trading Signals</span><span class="muted" id="signalCount">0</span></h2>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>Pair</th><th>Side</th><th>Type</th><th>Entry</th><th>Size ($)</th><th>Target</th><th>Stop</th><th>R:R</th><th>Conf</th><th>Status</th><th>Reasoning</th></tr></thead>
+          <tbody id="signalsTable"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- GLOBAL NEWS -->
+    <section class="span-6">
+      <h2><span>Global News Intelligence</span><span class="muted" id="newsCount">0</span></h2>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>Headline</th><th>Confirmed</th><th>Impact</th><th>Assets</th><th>Sources</th></tr></thead>
+          <tbody id="newsTable"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- TRADE HISTORY -->
+    <section class="span-6">
+      <h2><span>Trade History & Performance</span><span class="muted" id="tradeSummary">--</span></h2>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>Pair</th><th>Side</th><th>Mode</th><th>Entry</th><th>Exit</th><th>Fees</th><th>PnL</th><th>Status</th></tr></thead>
+          <tbody id="tradesTable"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- SYSTEM -->
+    <section class="span-12">
+      <h2><span>System Health, Credit Optimization & Safety Locks</span><span id="driftBadge" class="badge ok">UI: OK</span></h2>
+      <div class="kv" id="systemKvs"></div>
+      <div id="liveBlockers" class="muted" style="margin-top:6px;"></div>
+    </section>
+  </main>
+
+<script>
+const REFRESH_MS = {{ refresh_seconds | default(15) }} * 1000;
+const fmt = (n, d=2) => (n === null || n === undefined || isNaN(n)) ? '--' : Number(n).toLocaleString(undefined, {maximumFractionDigits: d, minimumFractionDigits: d});
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+
+async function refreshAll() {
+  const [sys, news, outlook, signals, portfolio, trades] = await Promise.all([
+    fetch('/api/system').then(r => r.json()),
+    fetch('/api/news?limit=25').then(r => r.json()),
+    fetch('/api/outlook').then(r => r.json()),
+    fetch('/api/signals?limit=25').then(r => r.json()),
+    fetch('/api/portfolio').then(r => r.json()),
+    fetch('/api/trades?limit=40').then(r => r.json()),
+  ]);
+
+  document.getElementById('modeBadge').textContent = 'MODE: ' + sys.active_mode;
+  const stopBadge = document.getElementById('stopBadge');
+  const resumeBtn = document.getElementById('resumeBtn');
+  if (sys.emergency_stop) {
+    stopBadge.textContent = 'STOPPED';
+    stopBadge.className = 'badge bad';
+    resumeBtn.style.display = 'inline-block';
+  } else {
+    stopBadge.textContent = 'TRADING: ' + (sys.active_mode === 'RESEARCH' ? 'LOCKED (RESEARCH)' : 'ACTIVE');
+    stopBadge.className = 'badge ok';
+    resumeBtn.style.display = 'none';
+  }
+
+  // Outlook
+  const o = outlook.outlook || {};
+  const rb = document.getElementById('outlookRegime');
+  rb.textContent = o.regime || 'NEUTRAL';
+  rb.className = 'badge ' + (o.regime === 'BULLISH' ? 'ok' : o.regime === 'BEARISH' ? 'bad' : 'warn');
+  document.getElementById('outlookConf').textContent = fmt((o.confidence || 0) * 100, 0) + '%';
+  document.getElementById('outlookSummary').textContent = o.summary || '';
+  const techs = outlook.technicals || {};
+  document.getElementById('pairCount').textContent = Object.keys(techs).length;
+  document.getElementById('techTable').innerHTML = Object.values(techs).map(t => `
+    <tr>
+      <td><b>${esc(t.pair)}</b></td>
+      <td><span class="badge ${t.trend === 'BULLISH' ? 'ok' : t.trend === 'BEARISH' ? 'bad' : 'warn'}">${esc(t.trend)}</span></td>
+      <td>${fmt(t.technical_score, 2)}</td>
+      <td>${fmt(t.rsi_14, 1)}</td>
+      <td>${t.spread_pct !== null && t.spread_pct !== undefined ? fmt(t.spread_pct, 3) + '%' : '--'}</td>
+    </tr>`).join('') || '<tr><td colspan="5" class="muted">Run a cycle to compute indicators.</td></tr>';
+
+  // Portfolio & snapshots
+  const authBadge = document.getElementById('authBadge');
+  authBadge.textContent = sys.browser_authenticated ? 'AUTHENTICATED' : 'UNAUTHENTICATED (PUBLIC)';
+  authBadge.className = 'badge ' + (sys.browser_authenticated ? 'ok' : 'warn');
+  const pf = (sys.active_mode === 'LIVE' ? portfolio.live_portfolio : portfolio.paper_portfolio) || portfolio.paper_portfolio || {};
+  document.getElementById('portfolioKvs').innerHTML = `
+    <div class="card"><div class="lbl">Portfolio Source</div><div class="val" style="font-size:12px">${esc(pf.source || 'paper_simulator')}</div></div>
+    <div class="card"><div class="lbl">Cash (USD)</div><div class="val">$${fmt(pf.cash_quote_usd)}</div></div>
+    <div class="card"><div class="lbl">Total Equity</div><div class="val">$${fmt(pf.total_equity_usd)}</div></div>
+    <div class="card"><div class="lbl">Exposure</div><div class="val">$${fmt(pf.total_exposure_usd)}</div></div>
+    <div class="card"><div class="lbl">PnL Today</div><div class="val">$${fmt(pf.realized_pnl_today_usd)}</div></div>
+  `;
+  const snaps = Object.values(portfolio.latest_browser_snapshots || {});
+  document.getElementById('snapshotTable').innerHTML = snaps.map(s => `
+    <tr>
+      <td><b>${esc(s.pair)}</b></td>
+      <td>$${fmt(s.last_price, s.last_price < 10 ? 4 : 2)}</td>
+      <td>${s.index_price ? '$' + fmt(s.index_price, s.index_price < 10 ? 4 : 2) : '--'}</td>
+      <td>${s.change_24h_pct !== null && s.change_24h_pct !== undefined ? fmt(s.change_24h_pct, 2) + '%' : '--'}</td>
+      <td>${s.spread_pct !== null && s.spread_pct !== undefined ? fmt(s.spread_pct, 3) + '%' : '--'}</td>
+      <td>${s.bid_depth_pct ? fmt(s.bid_depth_pct,1)+'% / '+fmt(s.ask_depth_pct,1)+'%' : '--'}</td>
+      <td class="muted">${esc((s.timestamp || '').slice(11,19))}Z</td>
+    </tr>`).join('') || '<tr><td colspan="7" class="muted">No Revolut X browser snapshots ingested yet.</td></tr>';
+
+  // Signals
+  const sigs = signals.signals || [];
+  document.getElementById('signalCount').textContent = sigs.length + ' signals';
+  document.getElementById('signalsTable').innerHTML = sigs.map(s => `
+    <tr>
+      <td><b>${esc(s.pair)}</b></td>
+      <td><span class="badge ${s.side === 'BUY' ? 'ok' : 'bad'}">${esc(s.side)}</span></td>
+      <td>${esc(s.order_type)}</td>
+      <td>$${fmt(s.entry_price, s.entry_price < 10 ? 4 : 2)}</td>
+      <td>$${fmt(s.trade_size_quote)}</td>
+      <td>$${fmt(s.expected_target, s.entry_price < 10 ? 4 : 2)}</td>
+      <td>$${fmt(s.stop_loss, s.entry_price < 10 ? 4 : 2)}</td>
+      <td>${fmt(s.expected_risk_reward, 2)}</td>
+      <td>${fmt(s.confidence_score*100, 0)}%</td>
+      <td>${esc(s.status)}</td>
+      <td class="muted">${esc(s.reason)}</td>
+    </tr>`).join('') || '<tr><td colspan="11" class="muted">No qualified signals yet (headline-only trades blocked).</td></tr>';
+
+  // News
+  const evs = news.events || [];
+  document.getElementById('newsCount').textContent = evs.length + ' events';
+  document.getElementById('newsTable').innerHTML = evs.map(e => `
+    <tr>
+      <td>${esc(e.headline)}</td>
+      <td><span class="badge ${e.confirmed ? 'ok' : 'warn'}">${e.confirmed ? 'CONFIRMED' : 'UNVERIFIED'}</span></td>
+      <td><span class="badge ${e.expected_impact === 'HIGH' ? 'bad' : e.expected_impact === 'MEDIUM' ? 'warn' : ''}">${esc(e.expected_impact)} ${esc(e.sentiment)}</span></td>
+      <td>${esc((e.affected_assets || []).join(', '))}</td>
+      <td class="muted">${esc((e.corroborating_sources || []).join(', '))}</td>
+    </tr>`).join('') || '<tr><td colspan="5" class="muted">No news collected yet.</td></tr>';
+
+  // Trades
+  const trds = trades.trades || [];
+  const sum = trades.summary || {};
+  document.getElementById('tradeSummary').textContent = `${sum.total_trades || 0} trades · Win rate ${fmt(sum.win_rate_pct,1)}% · PnL $${fmt(sum.total_realized_pnl_usd)}`;
+  document.getElementById('tradesTable').innerHTML = trds.map(t => `
+    <tr>
+      <td><b>${esc(t.pair)}</b></td>
+      <td>${esc(t.side)}</td>
+      <td>${esc(t.mode)}</td>
+      <td>$${fmt(t.entry_price, t.entry_price < 10 ? 4 : 2)}</td>
+      <td>${t.exit_price ? '$' + fmt(t.exit_price, t.exit_price < 10 ? 4 : 2) : '--'}</td>
+      <td>$${fmt(t.fees_quote, 2)}</td>
+      <td>$${fmt(t.pnl_quote, 2)}</td>
+      <td>${esc(t.status)}</td>
+    </tr>`).join('') || '<tr><td colspan="8" class="muted">No trades executed yet.</td></tr>';
+
+  // System
+  const driftBadge = document.getElementById('driftBadge');
+  driftBadge.textContent = sys.ui_drift_detected ? 'UI DRIFT DETECTED' : 'UI SELECTORS: OK';
+  driftBadge.className = 'badge ' + (sys.ui_drift_detected ? 'bad' : 'ok');
+  document.getElementById('systemKvs').innerHTML = `
+    <div class="card"><div class="lbl">Browser Last Seen</div><div class="val" style="font-size:12px">${esc((sys.browser_last_seen || 'never').slice(0,19))}</div></div>
+    <div class="card"><div class="lbl">Last Cycle</div><div class="val" style="font-size:12px">${esc((sys.last_cycle_at || 'never').slice(0,19))}</div></div>
+    <div class="card"><div class="lbl">Pending Browser Jobs</div><div class="val">${sys.pending_browser_jobs}</div></div>
+    <div class="card"><div class="lbl">Local AI Calls</div><div class="val">${sys.ai_calls_local}</div></div>
+    <div class="card"><div class="lbl">Skipped (Cache Hits)</div><div class="val">${sys.ai_calls_skipped_cache}</div></div>
+    <div class="card"><div class="lbl">Withdrawals</div><div class="val" style="color:var(--green)">HARD BLOCKED</div></div>
+  `;
+  const blockers = sys.live_activation_blockers || [];
+  document.getElementById('liveBlockers').innerHTML = blockers.length
+    ? '<b>LIVE Mode Locked:</b> ' + blockers.map(esc).join(' · ')
+    : '<span style="color:var(--green)"><b>LIVE Mode Ready</b> (all user risk limits configured).</span>';
+}
+
+async function setMode(mode) {
+  const r = await fetch('/api/mode', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({mode})});
+  if (!r.ok) { const err = await r.json(); alert(JSON.stringify(err.detail, null, 2)); }
+  await refreshAll();
+}
+async function emergencyStop() {
+  await fetch('/api/emergency-stop', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({reason:'Dashboard Emergency STOP'})});
+  await refreshAll();
+}
+async function resumeBot() {
+  await fetch('/api/emergency-resume', {method:'POST'});
+  await refreshAll();
+}
+async function runCycle() {
+  await fetch('/api/cycle', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({skip_news: true, use_ai: false})});
+  await refreshAll();
+}
+
+refreshAll();
+setInterval(refreshAll, REFRESH_MS);
+</script>
+</body>
+</html>

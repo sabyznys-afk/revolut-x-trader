@@ -1,0 +1,44 @@
+# Revolut X Autonomous Native-Browser Trader
+
+An autonomous cryptocurrency research, signal-generation, and browser-execution system designed to operate **directly through the Revolut X web interface** (`https://exchange.revolut.com`) using **Google Antigravity's native built-in browser** — with zero exchange execution APIs, zero separate browser instances, and local deterministic automation scripts to minimize AI credits.
+
+## Key Design Guarantees
+
+- **Native browser execution only:** Compiles batched Playwright-locator scripts (`revolut_x_trader/browser/scripts.py`) compatible with Antigravity's `webview_browser` (no `page.evaluate`, no `window`/`document`, no fixed screen coordinates).
+- **Credit minimization:** Local Python scripts handle polling, RSS/Atom deduplication, technical indicators (`EMA`, `RSI`, `MACD`, `ATR`, S&R, correlations), risk checks, and SQLite persistence. Optional local **Ollama** models (`qwen2.5:1.5b` triage, `gemma4:12b` deep analysis) handle verified high-impact events without consuming cloud credits.
+- **No unverified / headline-only trades:** Official sources (Fed, ECB, SEC, CFTC) auto-confirm; wires/crypto news require corroboration across independent sources. Technical confirmation is strictly mandatory before proposing any trade.
+- **Fail-closed safety locks:**
+  - Defaults to `RESEARCH` mode.
+  - `LIVE` mode is **disabled** until you explicitly set `live_trading.enabled: true`, `user_acknowledged_risks: true`, and all four `live_risk_limits` (`max_trade_amount_usd`, `max_daily_loss_usd`, `max_total_exposure_usd`, `max_open_positions`) in `config/trading_config.yaml`.
+  - Withdrawals and external transfers are permanently hard-blocked.
+  - UI drift detection halts LIVE trading immediately if verified Revolut X ARIA landmarks disappear.
+  - Emergency STOP (dashboard button, CLI, DB flag, and `data/EMERGENCY_STOP` sentinel file).
+  - Timeout reconciliation inspects Open orders & Order history before ever retrying.
+
+## Quick Start
+
+```powershell
+# 1. Inspect system status & LIVE lock checklist
+python run_bot.py status
+
+# 2. Generate a single batched multi-pair scan script for Antigravity's built-in browser
+python run_bot.py browser-script scan --pairs BTC-USD,ETH-USD,SOL-USD,XRP-USD
+
+# 3. Ingest JSON output produced by the Antigravity browser subagent
+python run_bot.py ingest-browser --job-id <bjob_id> --file <result.json>
+
+# 4. Run a RESEARCH or PAPER trading cycle
+python run_bot.py cycle --mode paper
+
+# 5. Launch the local trading dashboard (http://127.0.0.1:8787)
+python run_dashboard.py
+
+# 6. Run automated tests
+pytest -v
+```
+
+## Documentation
+
+- [docs/BROWSER_ARCHITECTURE.md](docs/BROWSER_ARCHITECTURE.md) — Verified Antigravity `webview_browser` capabilities, Revolut X ARIA selectors, session/MFA rules, and optional Chrome DevTools plugin note.
+- `config/trading_config.yaml` — Mode, risk limits, cache TTLs, pairs, and Ollama configuration.
+- `config/selectors_revolut_x.yaml` — Verified semantic selector registry and UI drift fingerprint list.

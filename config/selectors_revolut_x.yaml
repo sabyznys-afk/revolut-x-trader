@@ -1,0 +1,124 @@
+# Verified semantic ARIA selectors for Revolut X web interface
+# Source: Live read-only DOM audit on https://exchange.revolut.com/trade/BTC-USD
+# NOTE: Dynamic React IDs (e.g. :r13:, :r14:) are intentionally excluded.
+
+version: "2026-12-31.1"
+base_url: "https://exchange.revolut.com"
+
+auth:
+  login_button:
+    role: "button"
+    name: "Log in"
+  signup_button:
+    role: "button"
+    name: "Sign up"
+  unauthenticated_cta_text: "Start trading"
+
+navigation:
+  pair_selector_button:
+    role: "button"
+    name: "Currency pair selector"
+  trade_link:
+    role: "link"
+    name: "Trade"
+
+ticker:
+  heading_role: "heading"
+  heading_level: 1
+  labels:
+    last_price: "Last price"
+    index_price: "Index price"
+    change_24h: "24h change"
+    high_24h: "24h high"
+    low_24h: "24h low"
+
+chart:
+  tabs:
+    price_chart: { role: "tab", name: "Price chart" }
+    depth_chart: { role: "tab", name: "Depth chart" }
+    about: { role: "tab", name: "About" }
+
+order_book:
+  tabs:
+    order_book: { role: "tab", name: "Order book" }
+    last_trades: { role: "tab", name: "Last trades" }
+  settings_button: { role: "button", name: "Order book settings" }
+  headers:
+    - "Price"
+    - "Value"
+    - "Sum"
+  spread_pattern: "spread"
+
+portfolio:
+  available_group:
+    role: "group"
+    name: "Available"
+  open_orders_tab_names:
+    - "Open orders"
+    - "Active orders"
+  order_history_tab_names:
+    - "Order history"
+    - "Trade history"
+    - "Filled orders"
+  balances_tab_names:
+    - "Balances"
+    - "Assets"
+    - "Portfolio"
+
+order_form:
+  region_name: "Order form"
+  sides_tablist:
+    role: "tablist"
+    name: "Order sides"
+  side_tabs:
+    buy: { role: "tab", name: "Buy" }
+    sell: { role: "tab", name: "Sell" }
+  types_tablist:
+    role: "tablist"
+    name: "Order types"
+  type_tabs:
+    market: { role: "tab", name: "Market" }
+    limit: { role: "tab", name: "Limit" }
+    more: { role: "tab", name: "More" }
+  inputs:
+    quote_currency_label: "Quote currency"
+    base_currency_label: "Base currency"
+    limit_price_labels:
+      - "Limit price"
+      - "Price"
+    amount_slider:
+      role: "slider"
+      name: "Amount"
+  tp_sl_group:
+    role: "group"
+    name: "TP/SL"
+  summary_groups:
+    quantity: { role: "group", name: "Quantity" }
+    reference_price: { role: "group", name: "Reference price" }
+    amount: { role: "group", name: "Amount" }
+    fee_candidates:
+      - "Fee"
+      - "Est. fee"
+      - "Estimated fee"
+      - "Fees"
+  submit_button_patterns:
+    buy: "(?i)^(buy|place buy|confirm buy|submit)"
+    sell: "(?i)^(sell|place sell|confirm sell|submit)"
+  forbidden_button_patterns:
+    - "(?i)withdraw"
+    - "(?i)send"
+    - "(?i)transfer"
+    - "(?i)sign up"
+    - "(?i)log in"
+
+# Required landmarks checked on every browser health/scan call.
+# If ANY required landmark is missing, ui_drift_detected is set TRUE and LIVE execution halts.
+required_health_landmarks:
+  - "pair_selector_button"
+  - "ticker_heading"
+  - "order_book_tab"
+  - "available_group"
+  - "order_sides_tablist"
+  - "order_types_tablist"
+  - "quote_currency_input"
+  - "base_currency_input"

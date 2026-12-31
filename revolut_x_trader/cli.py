@@ -1,0 +1,127 @@
+import argparse
+import json
+import sys
+import time
+from pathlib import Path
+
+from revolut_x_trader.browser.bridge import AntigravityNativeBrowserAdapter
+from revolut_x_trader.config import load_config
+from revolut_x_trader.engine.orchestrator import TradingOrchestrator
+from revolut_x_trader.logging_setup import setup_logging
+from revolut_x_trader.risk.guardrails import RiskManager
+from revolut_x_trader.storage.db import Database
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Autonomous Revolut X Native-Browser Trading System")
+    parser.add_argument("--config", default=None, help="Path to trading_config.yaml")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_cycle = sub.add_parser("cycle", help="Run one autonomous analysis/trading cycle")
+    p_cycle.add_argument("--mode", choices=["RESEARCH", "PAPER", "LIVE", "research", "paper", "live"], default=None)
+    p_cycle.add_argument("--skip-news", action="store_true")
+    p_cycle.add_argument("--no-ai", action="store_true")
+
+    p_loop = sub.add_parser("loop", help="Run recurring cycles with configured cache intervals")
+    p_loop.add_argument("--mode", choices=["RESEARCH", "PAPER", "LIVE"], default=None)
+    p_loop.add_argument("--interval", type=int, default=300)
+
+    p_bscript = sub.add_parser("browser-script", help="Compile & queue a batched Revolut X webview_browser JS script")
+    p_bscript.add_argument("action", choices=["health", "snapshot", "scan", "portfolio"])
+    p_bscript.add_argument("--pair", default="BTC-USD")
+    p_bscript.add_argument("--pairs", default=None, help="Comma-separated pairs for scan")
+
+    p_ingest = sub.add_parser("ingest-browser", help="Ingest JSON result produced by Antigravity browser subagent")
+    p_ingest.add_argument("--job-id", default=None)
+    p_ingest.add_argument("--file", required=True, help="Path to JSON result file")
+
+    sub.add_parser("status", help="Show system status, auth state, UI drift, and performance summary")
+
+    p_stop = sub.add_parser("emergency-stop", help="Activate immediate Emergency STOP lock")
+    p_stop.add_argument("--reason", default="CLI emergency stop")
+
+    sub.add_parser("emergency-resume", help="Clear Emergency STOP lock")
+    sub.add_parser("evaluate", help="Evaluate pending predictions and print performance summary")
+
+    args = parser.parse_args(argv)
+    config = load_config(args.config)
+    setup_logging(config)
+    db = Database(config.resolve_path(config.storage.database_path))
+    orch = TradingOrchestrator(config, db)
+    adapter = AntigravityNativeBrowserAdapter(config, db)
+    risk = RiskManager(config, db)
+
+    if args.command == "cycle":
+        mode = args.mode.upper() if args.mode else None
+        res = orch.run_cycle(mode=mode, skip_news_fetch=args.skip_news, use_ai=not args.no_ai)
+        print(json.dumps(res, indent=2))
+        return 0
+
+    if args.command == "loop":
+        print(f"Starting loop in mode={args.mode or config.mode}, interval={args.interval}s (Ctrl+C to stop)")
+        while True:
+            stopped, reason = risk.is_emergency_stopped()
+            if stopped:
+                print(f"[EMERGENCY STOP ACTIVE] Skipping execution: {reason}")
+            else:
+                res = orch.run_cycle(mode=args.mode)
+                print(f"[{res['timestamp']}] mode={res['mode']} news={res['news_count']} proposals={len(res['proposals'])} executed={len(res['executed_orders'])}")
+            time.sleep(max(30, args.interval))
+
+    if args.command == "browser-script":
+        if args.action == "health":
+            job = adapter.queue_health_check(args.pair)
+        elif args.action == "snapshot":
+            job = adapter.queue_market_snapshot(args.pair)
+        elif args.action == "scan":
+            pairs = [p.strip().upper() for p in args.pairs.split(",") if p.strip()] if args.pairs else config.allowed_pairs
+            job = adapter.queue_multi_pair_scan(pairs)
+        else:
+            job = adapter.queue_portfolio_sync()
+        print(json.dumps(job.model_dump(), indent=2))
+        return 0
+
+    if args.command == "ingest-browser":
+        payload = json.loads(Path(args.file).read_text(encoding="utf-8"))
+        summary = adapter.queue.ingest_result(args.job_id, payload)
+        print(json.dumps(summary, indent=2))
+        return 0
+
+    if args.command == "status":
+        stopped, reason = risk.is_emergency_stopped()
+        status = {
+            "active_mode": db.get_state("active_mode", config.mode),
+            "emergency_stop": stopped,
+            "emergency_stop_reason": reason,
+            "live_activation_blockers": config.live_activation_blockers(),
+            "browser_authenticated": db.get_state("browser_authenticated", "false") == "true",
+            "ui_drift_detected": db.get_state("ui_drift_detected", "false") == "true",
+            "browser_last_seen": db.get_state("browser_last_seen", ""),
+            "browser_last_url": db.get_state("browser_last_url", ""),
+            "ai_calls_local": int(db.get_state("ai_calls_local", "0") or 0),
+            "ai_calls_skipped_cache": int(db.get_state("ai_calls_skipped_cache", "0") or 0),
+            "performance": orch.evaluator.summary_stats(),
+        }
+        print(json.dumps(status, indent=2))
+        return 0
+
+    if args.command == "emergency-stop":
+        risk.trigger_emergency_stop(args.reason)
+        print("EMERGENCY STOP ACTIVATED")
+        return 0
+
+    if args.command == "emergency-resume":
+        risk.clear_emergency_stop()
+        print("Emergency stop cleared")
+        return 0
+
+    if args.command == "evaluate":
+        reports = orch.evaluator.evaluate_pending_predictions()
+        print(json.dumps({"evaluated": len(reports), "summary": orch.evaluator.summary_stats()}, indent=2))
+        return 0
+
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,286 @@
+from datetime import datetime, timezone
+from typing import Any, Literal, Optional
+from uuid import uuid4
+
+from pydantic import BaseModel, Field
+
+
+def utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+def new_id(prefix: str) -> str:
+    return f"{prefix}_{uuid4().hex[:12]}"
+
+
+class OrderBookLevel(BaseModel):
+    price: float
+    value_quote: Optional[float] = None
+    sum_quote: Optional[float] = None
+
+
+class MarketSnapshot(BaseModel):
+    id: str = Field(default_factory=lambda: new_id("mkt"))
+    pair: str
+    source: str = "revolut_x_browser"
+    timestamp: str = Field(default_factory=utc_now_iso)
+    last_price: float
+    index_price: Optional[float] = None
+    change_24h_pct: Optional[float] = None
+    high_24h: Optional[float] = None
+    low_24h: Optional[float] = None
+    best_bid: Optional[float] = None
+    best_ask: Optional[float] = None
+    spread_pct: Optional[float] = None
+    bid_depth_pct: Optional[float] = None
+    ask_depth_pct: Optional[float] = None
+    asks: list[OrderBookLevel] = Field(default_factory=list)
+    bids: list[OrderBookLevel] = Field(default_factory=list)
+    available_quote_balance: Optional[float] = None
+    available_base_balance: Optional[float] = None
+    authenticated: bool = False
+    raw_url: str = ""
+    ui_drift_detected: bool = False
+
+
+class Candle(BaseModel):
+    pair: str
+    interval_minutes: int = 60
+    timestamp: int  # Unix seconds UTC
+    open: float
+    high: float
+    low: float
+    close: float
+    volume: float = 0.0
+    source: str = "public_ohlcv_warmup"
+
+
+class NewsItem(BaseModel):
+    fingerprint: str
+    source_name: str
+    source_tier: Literal["official", "wire", "crypto_institutional"]
+    reliability_weight: float = 0.8
+    title: str
+    summary: str = ""
+    url: str
+    published_at: str = Field(default_factory=utc_now_iso)
+    categories: list[str] = Field(default_factory=list)
+
+
+class NewsEvent(BaseModel):
+    id: str = Field(default_factory=lambda: new_id("news"))
+    cluster_key: str
+    headline: str
+    what_happened: str
+    occurred_at: str
+    detected_at: str = Field(default_factory=utc_now_iso)
+    confirmed: bool = False
+    corroborating_sources: list[str] = Field(default_factory=list)
+    source_urls: list[str] = Field(default_factory=list)
+    highest_tier: Literal["official", "wire", "crypto_institutional"] = "wire"
+    categories: list[str] = Field(default_factory=list)
+    affected_assets: list[str] = Field(default_factory=list)
+    sentiment: Literal["BULLISH", "BEARISH", "NEUTRAL", "MIXED"] = "NEUTRAL"
+    expected_impact: Literal["LOW", "MEDIUM", "HIGH"] = "LOW"
+    impact_score: float = 0.0  # -1.0 (strongly bearish) .. +1.0 (strongly bullish)
+    confidence: float = 0.5
+    already_reacted: bool = False
+    reaction_note: str = ""
+    opportunity_summary: str = ""
+    ai_model_used: str = "deterministic"
+
+
+class TechnicalAnalysis(BaseModel):
+    pair: str
+    timestamp: str = Field(default_factory=utc_now_iso)
+    current_price: float
+    candle_count: int = 0
+    ema_20: Optional[float] = None
+    ema_50: Optional[float] = None
+    ema_200: Optional[float] = None
+    rsi_14: Optional[float] = None
+    macd: Optional[float] = None
+    macd_signal: Optional[float] = None
+    macd_hist: Optional[float] = None
+    atr_14: Optional[float] = None
+    atr_pct: Optional[float] = None
+    momentum_roc_10_pct: Optional[float] = None
+    volatility_pct: Optional[float] = None
+    volume_ratio: Optional[float] = None
+    support_levels: list[float] = Field(default_factory=list)
+    resistance_levels: list[float] = Field(default_factory=list)
+    spread_pct: Optional[float] = None
+    order_book_imbalance: Optional[float] = None  # -1 (ask heavy) .. +1 (bid heavy)
+    trend: Literal["BULLISH", "BEARISH", "NEUTRAL"] = "NEUTRAL"
+    technical_score: float = 0.0  # -1.0 .. +1.0
+    technical_confirmed: bool = False
+    confirmation_notes: list[str] = Field(default_factory=list)
+
+
+class MarketOutlook(BaseModel):
+    timestamp: str = Field(default_factory=utc_now_iso)
+    regime: Literal["BULLISH", "BEARISH", "NEUTRAL"] = "NEUTRAL"
+    confidence: float = 0.5
+    summary: str = ""
+    pair_regimes: dict[str, str] = Field(default_factory=dict)
+    correlations: dict[str, dict[str, float]] = Field(default_factory=dict)
+
+
+class TradeProposal(BaseModel):
+    id: str = Field(default_factory=lambda: new_id("sig"))
+    timestamp: str = Field(default_factory=utc_now_iso)
+    pair: str
+    side: Literal["BUY", "SELL"]
+    order_type: Literal["market", "limit"] = "limit"
+    entry_price: float
+    trade_size_quote: float
+    trade_size_base: float
+    expected_target: float
+    stop_loss: float
+    expected_fees: float
+    expected_risk_reward: float
+    supporting_news: list[str] = Field(default_factory=list)
+    supporting_news_ids: list[str] = Field(default_factory=list)
+    technical_confirmation: str
+    reason: str
+    confidence_score: float
+    invalidation_conditions: list[str] = Field(default_factory=list)
+    strategy_version: str = "v1.0.0"
+    status: Literal["PROPOSED", "APPROVED", "REJECTED", "EXECUTED", "SKIPPED"] = "PROPOSED"
+    rejection_reasons: list[str] = Field(default_factory=list)
+    idempotency_key: str = ""
+
+
+class OrderPreview(BaseModel):
+    pair: str
+    side: Literal["BUY", "SELL"]
+    order_type: Literal["market", "limit"]
+    displayed_quantity_base: float
+    displayed_reference_price: float
+    displayed_total_quote: float
+    estimated_fee_quote: float = 0.0
+    available_balance_quote: Optional[float] = None
+    available_balance_base: Optional[float] = None
+    authenticated: bool = False
+    submit_button_label: Optional[str] = None
+    error_banner: Optional[str] = None
+    captured_at: str = Field(default_factory=utc_now_iso)
+
+
+class RiskDecision(BaseModel):
+    approved: bool
+    reasons: list[str] = Field(default_factory=list)
+    checked_rules: list[str] = Field(default_factory=list)
+
+
+class OrderRecord(BaseModel):
+    id: str = Field(default_factory=lambda: new_id("ord"))
+    proposal_id: Optional[str] = None
+    idempotency_key: str
+    mode: Literal["PAPER", "LIVE"]
+    pair: str
+    side: Literal["BUY", "SELL"]
+    order_type: Literal["market", "limit"]
+    requested_price: float
+    requested_base_qty: float
+    requested_quote_amount: float
+    executed_price: Optional[float] = None
+    executed_base_qty: Optional[float] = None
+    fees_quote: float = 0.0
+    slippage_pct: float = 0.0
+    status: Literal[
+        "PREPARED",
+        "SUBMITTED",
+        "OPEN",
+        "PARTIALLY_FILLED",
+        "FILLED",
+        "CANCELLED",
+        "REJECTED",
+        "TIMEOUT_UNRECONCILED",
+        "BLOCKED",
+    ] = "PREPARED"
+    exchange_order_ref: Optional[str] = None
+    error_message: Optional[str] = None
+    created_at: str = Field(default_factory=utc_now_iso)
+    updated_at: str = Field(default_factory=utc_now_iso)
+
+
+class Position(BaseModel):
+    pair: str
+    mode: Literal["PAPER", "LIVE"]
+    side: Literal["LONG", "SHORT"] = "LONG"
+    quantity_base: float
+    avg_entry_price: float
+    current_price: float
+    unrealized_pnl_quote: float = 0.0
+    stop_loss: Optional[float] = None
+    take_profit: Optional[float] = None
+    opened_at: str = Field(default_factory=utc_now_iso)
+    updated_at: str = Field(default_factory=utc_now_iso)
+
+
+class TradeRecord(BaseModel):
+    id: str = Field(default_factory=lambda: new_id("trd"))
+    order_id: str
+    proposal_id: Optional[str] = None
+    mode: Literal["PAPER", "LIVE"]
+    pair: str
+    side: Literal["BUY", "SELL"]
+    entry_price: float
+    exit_price: Optional[float] = None
+    quantity_base: float
+    notional_quote: float
+    fees_quote: float = 0.0
+    pnl_quote: float = 0.0
+    pnl_pct: float = 0.0
+    status: Literal["OPEN", "CLOSED"] = "OPEN"
+    strategy_version: str = "v1.0.0"
+    reason: str = ""
+    opened_at: str = Field(default_factory=utc_now_iso)
+    closed_at: Optional[str] = None
+    evaluation_notes: Optional[str] = None
+
+
+class PortfolioState(BaseModel):
+    mode: Literal["RESEARCH", "PAPER", "LIVE"]
+    source: str = "paper_simulator"
+    authenticated: bool = False
+    cash_quote_usd: float = 0.0
+    total_equity_usd: float = 0.0
+    total_exposure_usd: float = 0.0
+    realized_pnl_today_usd: float = 0.0
+    balances: dict[str, float] = Field(default_factory=dict)
+    positions: list[Position] = Field(default_factory=list)
+    open_orders: list[dict[str, Any]] = Field(default_factory=list)
+    updated_at: str = Field(default_factory=utc_now_iso)
+
+
+class EvaluationReport(BaseModel):
+    id: str = Field(default_factory=lambda: new_id("eval"))
+    subject_type: Literal["TRADE", "PREDICTION", "STRATEGY"]
+    subject_id: str
+    outcome: Literal["WIN", "LOSS", "BREAKEVEN", "CORRECT", "INCORRECT", "PENDING"]
+    metrics: dict[str, Any] = Field(default_factory=dict)
+    lesson: str
+    created_at: str = Field(default_factory=utc_now_iso)
+
+
+class BrowserJob(BaseModel):
+    id: str = Field(default_factory=lambda: new_id("bjob"))
+    job_type: Literal[
+        "health_check",
+        "market_snapshot",
+        "multi_pair_scan",
+        "portfolio_sync",
+        "prepare_order",
+        "submit_and_verify",
+        "reconcile_timeout",
+    ]
+    pair: Optional[str] = None
+    payload: dict[str, Any] = Field(default_factory=dict)
+    script_path: str
+    status: Literal["PENDING", "COMPLETED", "FAILED"] = "PENDING"
+    result: Optional[dict[str, Any]] = None
+    error: Optional[str] = None
+    created_at: str = Field(default_factory=utc_now_iso)
+    completed_at: Optional[str] = None

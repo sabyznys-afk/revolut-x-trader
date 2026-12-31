@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+.pytest_cache/
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/EMERGENCY_STOP
+data/browser_queue/pending/*.json
+data/browser_queue/pending/*.js
+data/browser_queue/completed/*.json
+data/browser_queue/failed/*.json
+logs/*.log
+logs/*.jsonl
+.env

@@ -1,0 +1,108 @@
+# Revolut X Autonomous Browser Trader Configuration
+# IMPORTANT:
+# - Default mode is RESEARCH (analysis only, zero order execution).
+# - LIVE trading is HARD-LOCKED OFF until you explicitly enable it, acknowledge risks,
+#   and fill in EVERY parameter marked null under live_risk_limits.
+# - The bot will NEVER invent your real capital, NEVER increase risk limits automatically,
+#   and NEVER allow withdrawals or external transfers.
+
+mode: RESEARCH # RESEARCH | PAPER | LIVE
+
+allowed_pairs:
+  - BTC-USD
+  - ETH-USD
+  - SOL-USD
+  - XRP-USD
+
+browser:
+  base_url: "https://exchange.revolut.com"
+  trade_url_template: "https://exchange.revolut.com/trade/{pair}"
+  queue_dir: "data/browser_queue"
+  selectors_file: "config/selectors_revolut_x.yaml"
+  snapshot_cache_ttl_seconds: 60
+  portfolio_cache_ttl_seconds: 120
+  require_pair_match: true
+  halt_on_ui_drift: true
+
+live_trading:
+  enabled: false                  # USER MUST SET true TO ENABLE LIVE TRADING
+  user_acknowledged_risks: false  # USER MUST SET true AFTER SETTING LIMITS BELOW
+  prefer_order_type: "limit"      # "limit" | "market" (limit lowers fee/slippage when supported)
+  default_maker_fee_bps: 0        # Revolut X maker fee tier (user should adjust to their tier)
+  default_taker_fee_bps: 9        # Revolut X taker fee tier (~0.09% baseline; adjust to your tier)
+  verify_timeout_seconds: 45
+
+# HARD DETERMINISTIC LIMITS FOR LIVE MODE
+# USER MUST SET ALL null VALUES BEFORE LIVE MODE CAN BE ACTIVATED.
+live_risk_limits:
+  max_trade_amount_usd: null      # USER MUST SET (e.g. 50.0)
+  max_daily_loss_usd: null        # USER MUST SET (e.g. 100.0)
+  max_total_exposure_usd: null    # USER MUST SET (e.g. 250.0)
+  max_open_positions: null        # USER MUST SET (e.g. 2)
+  max_slippage_pct: 0.35          # Reject if execution/preview price deviates > 0.35%
+  max_spread_pct: 0.25            # Reject if order book spread > 0.25%
+  max_price_age_seconds: 30       # Reject stale browser price snapshots older than 30s
+  duplicate_order_cooldown_seconds: 120
+  allow_withdrawals: false        # IMMUTABLE HARD BLOCK (cannot be set true)
+
+# PAPER TRADING SANDBOX LIMITS (safe simulated testing using real Revolut X snapshots)
+paper_risk_limits:
+  paper_starting_balance_usd: 10000.0
+  max_trade_amount_usd: 500.0
+  max_daily_loss_usd: 300.0
+  max_total_exposure_usd: 2500.0
+  max_open_positions: 3
+  max_slippage_pct: 0.50
+  max_spread_pct: 0.50
+  max_price_age_seconds: 3600     # Relaxed only for PAPER offline replay; LIVE enforces 30s
+  duplicate_order_cooldown_seconds: 60
+  taker_fee_bps: 9
+  maker_fee_bps: 0
+
+news:
+  cache_ttl_seconds: 300
+  request_timeout_seconds: 10
+  max_items_per_feed: 20
+  cluster_window_hours: 12
+  min_corroborating_sources: 2    # Official sources (Fed/ECB/SEC/CFTC) auto-confirm
+  max_event_age_hours: 48
+  already_reacted_atr_multiplier: 1.5
+
+market:
+  candle_cache_ttl_seconds: 300
+  candle_interval_minutes: 60
+  candle_history_limit: 220
+  allow_public_ohlcv_warmup: true # Strictly read-only historical candles for EMA/RSI/MACD warm-up
+  min_candles_for_full_indicators: 50
+
+ai:
+  enabled: true
+  provider: "ollama"
+  base_url: "http://127.0.0.1:11434"
+  triage_model: "qwen2.5:1.5b"    # Lightweight model for routine headline classification
+  reasoning_model: "gemma4:12b"   # Stronger local model only for high-impact confirmed events
+  request_timeout_seconds: 25
+  min_impact_for_deep_analysis: "MEDIUM"  # LOW | MEDIUM | HIGH
+
+strategy:
+  active_version: "v1.0.0"
+  min_confidence_to_propose: 0.58
+  min_risk_reward_ratio: 1.6
+  stop_loss_atr_multiplier: 1.5
+  take_profit_atr_multiplier: 2.8
+  require_technical_confirmation: true
+  block_headline_only_trades: true
+  rsi_oversold: 35.0
+  rsi_overbought: 68.0
+  target_risk_per_trade_pct: 1.0  # Sizing hint capped by max_trade_amount_usd
+
+storage:
+  database_path: "data/revolut_x_trader.db"
+  emergency_stop_file: "data/EMERGENCY_STOP"
+  log_file: "logs/trader.log"
+  audit_log_file: "logs/audit.jsonl"
+
+dashboard:
+  host: "127.0.0.1"
+  port: 8787
+  auto_refresh_seconds: 15
