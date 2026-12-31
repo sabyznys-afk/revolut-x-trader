@@ -46,6 +46,7 @@ from revolut_x_trader.models import (
 from revolut_x_trader.news.analyzer import NewsAnalyzer
 from revolut_x_trader.news.collector import NewsCollector
 from revolut_x_trader.risk.guardrails import RiskManager
+from revolut_x_trader.research.cross_asset import refresh_cross_asset
 from revolut_x_trader.research.service import content_hash, enabled_sources
 from revolut_x_trader.storage.db import Database
 
@@ -1069,6 +1070,8 @@ class DualPaperEngine:
                 raw_items, recent_returns_pct=recent_returns, candles_by_pair=candles_by_pair, use_ai=False
             )
         news_events = self.candidate_events()
+
+        refresh_cross_asset(self.config, self.db, target_pairs, feed=self.market_feed)
 
         outlook = self.decision_engine.build_market_outlook(technicals, news_events[:50], compute_correlations(candles_by_pair))
         self.db.set_state("latest_outlook_json", outlook.model_dump_json())

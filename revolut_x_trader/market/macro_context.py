@@ -18,22 +18,28 @@ from revolut_x_trader.storage.db import Database
 logger = logging.getLogger("revolut_x_trader.market.macro_context")
 
 FRED_CSV = "https://fred.stlouisfed.org/graph/fredgraph.csv"
-SERIES: dict[str, str] = {
-    "DGS2": "US 2-year Treasury yield, %",
-    "DGS10": "US 10-year Treasury yield, %",
-    "FEDFUNDS": "Effective federal funds rate, % (monthly)",
-    "DTWEXBGS": "Fed broad trade-weighted USD index (USD-strength proxy, not DXY)",
-    "DCOILBRENTEU": "Brent crude, USD/barrel",
-    "SP500": "S&P 500 index",
-    "NASDAQCOM": "Nasdaq Composite index",
-    "VIXCLS": "VIX volatility index",
-    "CPIAUCSL": "US CPI index, all urban consumers (monthly)",
-    "PCEPI": "US PCE price index (monthly)",
-    "UNRATE": "US unemployment rate, % (monthly)",
-    "A191RL1Q225SBEA": "US real GDP growth, % annualised (quarterly)",
+# series: (description, unit, days after which the latest observation counts as stale)
+SERIES: dict[str, tuple[str, str, int]] = {
+    "DGS2": ("US 2-year Treasury yield", "%", 7),
+    "DGS10": ("US 10-year Treasury yield", "%", 7),
+    "DFII10": ("US 10-year real (TIPS) yield", "%", 7),
+    "DFF": ("Effective federal funds rate (daily)", "%", 7),
+    "FEDFUNDS": ("Effective federal funds rate (monthly average)", "%", 75),
+    "DTWEXBGS": ("Fed broad trade-weighted USD index (USD-strength proxy, not DXY)", "index", 12),
+    "DEXUSEU": ("EUR/USD reference (USD per EUR; not an execution rate)", "USD", 12),
+    "DCOILBRENTEU": ("Brent crude", "USD/barrel", 12),
+    "DCOILWTICO": ("WTI crude", "USD/barrel", 12),
+    "SP500": ("S&P 500 index", "index", 7),
+    "NASDAQCOM": ("Nasdaq Composite index", "index", 7),
+    "VIXCLS": ("VIX volatility index", "index", 7),
+    "CPIAUCSL": ("US CPI index, all urban consumers", "index", 75),
+    "PCEPI": ("US PCE price index", "index", 100),
+    "PAYEMS": ("US nonfarm payroll employment", "thousands of persons", 75),
+    "UNRATE": ("US unemployment rate", "%", 75),
+    "A191RL1Q225SBEA": ("US real GDP growth, annualised", "%", 220),
 }
 UNAVAILABLE = [
-    "gold price (no free keyless series)",
+    "gold price (no free keyless series; import a sourced observation)",
     "economic-calendar consensus forecasts",
     "central-bank rate expectations (futures-implied)",
     "spot Bitcoin/Ether ETF flows",
@@ -42,7 +48,7 @@ UNAVAILABLE = [
 
 
 class MacroContextService:
-    CACHE_KEY = "macro_context_v1"
+    CACHE_KEY = "macro_context_v2"
 
     def __init__(self, db: Database, ttl_hours: int = 6, timeout_seconds: float = 8.0):
         self.db = db
@@ -58,10 +64,15 @@ class MacroContextService:
         if not points:
             return None
         date, value = points[-1]
+        description, unit, max_age_days = SERIES[series_id]
+        age = datetime.now(timezone.utc).date() - datetime.fromisoformat(date).date()
         return {
-            "description": SERIES[series_id],
+            "description": description,
             "value": value,
+            "unit": unit,
             "observation_date": date,
+            "retrieved_at": utc_now_iso(),
+            "quality_status": "STALE" if age.days > max_age_days else "FRESH",
             "previous_value": points[-2][1] if len(points) > 1 else None,
             "source": f"{FRED_CSV}?id={series_id}",
         }
@@ -85,7 +96,7 @@ class MacroContextService:
                     if point:
                         indicators[series_id] = point
                     else:
-                        missing.append(SERIES[series_id])
+                        missing.append(SERIES[series_id][0])
         except httpx.HTTPError as exc:
             logger.debug("Macro context unavailable: %s", exc)
         context = {"fetched_at": utc_now_iso(), "indicators": indicators, "unavailable": missing}

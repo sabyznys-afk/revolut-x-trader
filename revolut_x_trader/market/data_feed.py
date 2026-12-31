@@ -17,6 +17,13 @@ _KRAKEN_PAIR_MAP = {
     "ETH-EUR": "ETHEUR",
     "SOL-EUR": "SOLEUR",
     "XRP-EUR": "XRPEUR",
+    "ADA-EUR": "ADAEUR",
+    "DOGE-EUR": "XDGEUR",
+    "LINK-EUR": "LINKEUR",
+    "AVAX-EUR": "AVAXEUR",
+    "DOT-EUR": "DOTEUR",
+    "LTC-EUR": "LTCEUR",
+    "BCH-EUR": "BCHEUR",
     "BTC-USD": "XBTUSD",
     "ETH-USD": "ETHUSD",
     "SOL-USD": "SOLUSD",
@@ -32,16 +39,19 @@ class MarketDataFeed:
     def get_latest_browser_snapshot(self, pair: str) -> Optional[MarketSnapshot]:
         return self.db.get_latest_snapshot(pair)
 
-    def fetch_public_ohlcv_warmup(self, pair: str) -> list[Candle]:
+    def fetch_public_ohlcv_warmup(self, pair: str, interval_minutes: Optional[int] = None) -> list[Candle]:
         """Fetch read-only historical candles to warm up EMA/RSI/MACD/ATR when cache is stale."""
         pair_u = pair.upper()
+        interval = interval_minutes or self.config.market.candle_interval_minutes
+        # Longer bars change once per bar; refetching every few minutes would only spam the provider.
+        ttl = self.config.market.candle_cache_ttl_seconds if interval <= 60 else interval * 60
         cached = self.db.get_candles(
             pair_u,
-            interval_minutes=self.config.market.candle_interval_minutes,
+            interval_minutes=interval,
             limit=self.config.market.candle_history_limit,
         )
         now_ts = int(datetime.now(timezone.utc).timestamp())
-        if cached and (now_ts - cached[-1].timestamp) < self.config.market.candle_cache_ttl_seconds:
+        if cached and (now_ts - cached[-1].timestamp) < ttl:
             return cached
 
         if not self.config.market.allow_public_ohlcv_warmup:
@@ -57,7 +67,7 @@ class MarketDataFeed:
                     "https://api.kraken.com/0/public/OHLC",
                     params={
                         "pair": kraken_pair,
-                        "interval": self.config.market.candle_interval_minutes,
+                        "interval": interval,
                     },
                 )
             if r.status_code != 200:
@@ -72,7 +82,7 @@ class MarketDataFeed:
                 candles.append(
                     Candle(
                         pair=pair_u,
-                        interval_minutes=self.config.market.candle_interval_minutes,
+                        interval_minutes=interval,
                         timestamp=int(row[0]),
                         open=float(row[1]),
                         high=float(row[2]),

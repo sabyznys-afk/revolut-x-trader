@@ -39,6 +39,7 @@ from revolut_x_trader.market.macro_context import MacroContextService
 from revolut_x_trader.market.quality import check_snapshot, parse_iso
 from revolut_x_trader.news.analyzer import OllamaClient
 from revolut_x_trader.news.evidence import EvidenceFetcher
+from revolut_x_trader.research.cross_asset import load_cross_asset, prompt_lines
 from revolut_x_trader.research.expectations import ExpectationStore, surprise_text
 from revolut_x_trader.research.market_data import current_observations
 from revolut_x_trader.storage.db import Database
@@ -347,7 +348,7 @@ class MacroEventEngine:
         ) or "No article body could be retrieved; only the headline/summary below is evidence."
         context: dict[str, Any] = self.macro_context.get() if self.macro_context else {"indicators": {}, "unavailable": ["all macro indicators"]}
         macro_lines = "\n".join(
-            f"- {v['description']}: {v['value']} (as of {v['observation_date']}, previous {v['previous_value']})"
+            f"- {v['description']}: {v['value']} {v.get('unit', '')} (as of {v['observation_date']}, previous {v['previous_value']}{', STALE' if v.get('quality_status') == 'STALE' else ''})"
             for v in context["indicators"].values()
         ) or "- none available"
         expectation_lines = "\n".join(
@@ -368,7 +369,10 @@ class MacroEventEngine:
         chatter_lines = "\n".join(
             f"- [{p['category']}] {re.sub(r'[<>]{2,}', ' ', p['text'])[:200]}" for p in chatter
         ) or "- none"
+        cross_asset = load_cross_asset(self.db)
+        cross_lines = prompt_lines(cross_asset)
         dossier = {
+            "cross_asset": cross_asset,
             "market_observations": observations["fresh"],
             "social_chatter_unverified": chatter,
             "event": event.model_dump(mode="json"),
@@ -458,6 +462,9 @@ Not available (do not invent): {', '.join(context['unavailable'])}
 
 RECORDED MARKET EXPECTATIONS (captured before release; the only valid consensus):
 {expectation_lines}
+
+CROSS-ASSET BEHAVIOUR AGAINST BITCOIN (research prices; past windows, not a promise):
+{cross_lines}
 
 SOURCED MARKET OBSERVATIONS (nothing else about flows, gold or derivatives is known):
 {observation_lines}

@@ -92,6 +92,7 @@ def _setup(tmp_path):
     cfg.browser.queue_dir = str(tmp_path / "queue")
     cfg.dual_paper.reports_dir = str(tmp_path / "reports")
     cfg.ai.enabled = True
+    cfg.market.allow_public_ohlcv_warmup = False  # tests never call a price provider
     db = Database(cfg.resolve_path(cfg.storage.database_path))
     fx = FxRateService(cfg, db, allow_network=False)
     return cfg, db, fx
