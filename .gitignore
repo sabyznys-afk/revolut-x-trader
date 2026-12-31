@@ -10,6 +10,8 @@ data/browser_queue/pending/*.js
 data/browser_queue/completed/*.json
 data/browser_queue/failed/*.json
 data/reports/
+data/browser_queue/inbox/
+data/*.lock
 logs/*.log
 logs/*.jsonl
 .env

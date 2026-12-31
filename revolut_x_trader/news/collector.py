@@ -45,6 +45,11 @@ def _date_is_known(raw: Optional[str]) -> bool:
     return False
 
 
+def _is_unreliable_date(raw: Optional[str], parsed_iso: str) -> bool:
+    """Missing, unparseable or future-dated: none of these can establish when news broke."""
+    return not _date_is_known(raw) or datetime.fromisoformat(parsed_iso) > datetime.now(timezone.utc) + timedelta(hours=1)
+
+
 def _parse_pub_date(raw: Optional[str]) -> str:
     """Falls back to the detection time; callers must flag that with timestamp_estimated."""
     if not raw:
@@ -165,7 +170,7 @@ def parse_feed_xml(xml_text: str, source: NewsFeedSource, max_items: int = 20) -
                 url=link,
                 published_at=pub_iso,
                 occurred_at=None,  # feeds publish release times, not the time the event happened
-                timestamp_estimated=not _date_is_known(pub),
+                timestamp_estimated=_is_unreliable_date(pub, pub_iso),
                 origin_attribution=detect_origin_attribution(title, summary, link, source.name),
                 is_correction=is_correction_headline(title),
                 is_retraction=is_retraction_headline(title),
@@ -210,7 +215,7 @@ def parse_worldbank_json(json_text: str, source: NewsFeedSource, max_items: int 
                 url=link,
                 published_at=pub_iso,
                 occurred_at=None,
-                timestamp_estimated=not _date_is_known(pub_raw),
+                timestamp_estimated=_is_unreliable_date(pub_raw, pub_iso),
                 origin_attribution="world bank",
                 is_correction=is_correction_headline(title),
                 is_retraction=is_retraction_headline(title),

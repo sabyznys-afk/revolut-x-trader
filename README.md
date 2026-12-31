@@ -4,8 +4,8 @@ An AI-driven **macroeconomic, geopolitical, and global-events** trading intellig
 
 ## Strategic Hierarchy (`PAPER_NEWS_MACRO_V1`)
 
-1. **Verified global events & breaking news** (27 live-validated primary & media feeds across Fed, ECB, SEC, CFTC, BLS, BEA, BIS, World Bank JSON API, European Commission, Bank of England, Bank of Japan, Reuters, AP, Bloomberg, FT, CNBC, BBC, CoinDesk, The Block, Cointelegraph, Ethereum Foundation, Rekt News).
-2. **Macroeconomic & geopolitical causal reasoning** (two-tier local Ollama: `qwen2.5:1.5b` triage → `gemma4:12b` 6-role investment committee: Macro Strategist, Geopolitical Analyst, Crypto Analyst, Market Analyst, Risk Analyst, Investment Committee).
+1. **Verified global events & breaking news** (27 primary & media feeds, all answering on 2026-12-31 across Fed, ECB, SEC, CFTC, BLS, BEA, BIS, World Bank JSON API, European Commission, Bank of England, Bank of Japan, Reuters, AP, Bloomberg, FT, CNBC, BBC, CoinDesk, The Block, Cointelegraph, Ethereum Foundation, Rekt News).
+2. **Macroeconomic & geopolitical causal reasoning** (two-tier local Ollama: `qwen2.5:1.5b` triage → `gemma4:12b` one model answering in 6 roles — Macro Strategist, Geopolitical Analyst, Crypto Analyst, Market Analyst, Risk Analyst, Investment Committee — plus a second red-team call to the same model; not independent agents).
 3. **Structured `EventAnalysis` & `InvestmentThesis`** (facts vs. interpretations vs. speculation vs. unknowns; explicit missing-consensus flag; Bull/Base/Bear scenarios strictly summing to 100%; deterministic net EV after fees, spread, slippage & FX; citation verification; counter-thesis & invalidation conditions).
 4. **Asset-specific impact mapping** (`BTC`, `ETH`, `SOL`, `XRP` evaluated independently — single best justified asset chosen; correlated-event cluster exposure capped).
 5. **Event lifecycle & continuous position management** (`DETECTED -> VERIFYING -> CONFIRMED -> ANALYZED -> ACTIVE_THESIS -> REACTION_MONITORING -> RESOLVED` + corrections, retractions, contradictory high-impact events, horizon expiry, protective stops).
@@ -21,34 +21,29 @@ An AI-driven **macroeconomic, geopolitical, and global-events** trading intellig
 
 ## Quick Start & 7-Day Paper Session Commands
 
+The forward test needs two processes: the runner (Python) and the observation worker (an agent inside
+the Antigravity app). Setup and the worker prompt: [docs/ANTIGRAVITY_WORKER.md](docs/ANTIGRAVITY_WORKER.md).
+
 ```powershell
-# 1. Inspect system status, LIVE locks, and runner status
 python run_bot.py status
-python run_bot.py dual-paper-runner-status
-
-# 2. Queue a read-only batched Revolut X browser observation scan
-python run_bot.py browser-script scan --pairs BTC-EUR,ETH-EUR,SOL-EUR,XRP-EUR
-python run_bot.py ingest-browser --job-id <bjob_id> --file <result.json>
-
-# 3. Run one shared PAPER_NEWS_MACRO_V1 cycle or start the 7-day persistent runner (NO real orders)
-python run_bot.py dual-paper-cycle
+python run_bot.py dual-paper-start              # archives any previous session; never silent
 python run_bot.py dual-paper-daemon --interval 300
+python run_bot.py dual-paper-runner-status      # NOT_RUNNING / WAITING_FOR_BROWSER_WORKER / RUNNING / ...
+python run_bot.py browser-worker-status
 python run_bot.py dual-paper-status
 python run_bot.py dual-paper-report
-
-# 4. Run zero-look-ahead event-driven historical evaluator
 python run_bot.py eval-events --quote EUR --hold-hours 24
-
-# 5. Launch local dashboard (http://127.0.0.1:8787) or export read-only GitHub Pages snapshot
-python run_dashboard.py
+python run_dashboard.py                         # http://127.0.0.1:8787
 python run_bot.py export-dashboard-pages
-
-# 6. Run full test suite
-pytest -v
+python -m pytest -q
 ```
+
+No profitability has been demonstrated. Unit tests use synthetic observations and a stub model; they
+show the rules are enforced, not that the strategy earns money.
 
 ## Documentation
 
+- [docs/ANTIGRAVITY_WORKER.md](docs/ANTIGRAVITY_WORKER.md) — Browser worker protocol, job lifecycle and recovery.
 - [docs/AI_REVIEW_GUIDE.md](docs/AI_REVIEW_GUIDE.md) — Architecture map, constraints, and audit checklist for independent AI reviewers.
 - [docs/BROWSER_ARCHITECTURE.md](docs/BROWSER_ARCHITECTURE.md) — Verified Antigravity `webview_browser` capabilities, live Revolut X ARIA selectors, and MFA rules.
 - `config/trading_config.yaml` — Mode, LIVE locks, `macro_engine` thresholds, dual-paper risk limits, and Ollama model settings.

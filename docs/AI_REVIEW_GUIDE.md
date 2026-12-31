@@ -25,12 +25,16 @@ This guide gives an independent AI reviewer (or human engineer) full context on 
 
 | Path | Responsibility |
 | --- | --- |
-| `docs/BROWSER_ARCHITECTURE.md` | Verified `webview_browser` capabilities, live Revolut X ARIA selectors, auth/MFA policy, and optional Chrome DevTools MCP note. |
+| `docs/BROWSER_ARCHITECTURE.md` | Verified `webview_browser` capabilities, live Revolut X ARIA selectors, and auth/MFA policy. |
+| `docs/ANTIGRAVITY_WORKER.md` | Worker protocol, job lifecycle, recovery. |
 | `config/trading_config.yaml` | Operating mode, LIVE lock, user-set risk limits (`null` by default), paper sandbox limits, cache TTLs, pairs, Ollama config. |
 | `config/selectors_revolut_x.yaml` | Semantic ARIA selector registry and required health fingerprint landmarks. |
 | `revolut_x_trader/config.py` | Pydantic config validation, immutable `allow_withdrawals=False`, `live_activation_blockers()`. |
 | `revolut_x_trader/models.py` | Typed Pydantic schemas (`MarketSnapshot`, `NewsEvent`, `TechnicalAnalysis`, `TradeProposal`, `OrderPreview`, `OrderRecord`, `TradeRecord`, `PortfolioState`, `BrowserJob`). |
 | `revolut_x_trader/storage/db.py` | SQLite WAL database (15 tables: news, snapshots, candles, signals, predictions, orders, trades, positions, portfolios, strategies, evaluations, system state/events, browser jobs, HTTP cache). |
+| `revolut_x_trader/market/quality.py` | The single freshness / bid-ask / source / drift gate used by ingestion, entries, exits and marking. |
+| `revolut_x_trader/market/macro_context.py`, `news/evidence.py` | FRED indicators and primary-source excerpts with retrieval times. |
+| `revolut_x_trader/dashboard/view.py`, `dashboard/intel.js` | Sanitized view model and renderer shared by the local dashboard and public export. |
 | `revolut_x_trader/browser/selectors.py` | Selector registry loader and `check_ui_drift()` fingerprint checker. |
 | `revolut_x_trader/browser/parsers.py` | Deterministic parsers for Revolut X ticker heading, spread, depth bar, order book rows, available balance, and order previews. |
 | `revolut_x_trader/browser/scripts.py` | Single-shot batched `webview_browser` JS script compiler (`health_check`, `market_snapshot`, `multi_pair_scan`, `portfolio_sync`, `prepare_order`, `submit_and_verify`, `reconcile_timeout`). |
@@ -40,8 +44,8 @@ This guide gives an independent AI reviewer (or human engineer) full context on 
 | `revolut_x_trader/news/analyzer.py` | Event clustering, syndicated wire-origin deduplication, lifecycle state tracking (`DETECTED`/`VERIFYING`/`CONFIRMED`/`RETRACTED`), revision increments, ATR-relative reaction check, and resilient Ollama TTL client. |
 | `revolut_x_trader/engine/macro_ai.py` | `PAPER_NEWS_MACRO_V1` two-tier AI macro & geopolitical investment committee (`qwen2.5:1.5b` triage → `gemma4:12b` 6-role review), raw evidence input, citation validation, scenario probability sum=100% check, deterministic net EV gate, and fail-closed `NO_TRADE`. |
 | `revolut_x_trader/engine/dual_paper.py` | Simultaneous isolated EUR ledgers (`PAPER_LARGE` €10,000 & `PAPER_SMALL` €500) sharing event-driven theses with freshness/bid-ask gates, correlated-event cluster caps, exact entry+exit fee & FX PnL accounting, and continuous thesis-driven position management. |
-| `revolut_x_trader/engine/session_runner.py` | Persistent 7-day forward paper session runner with restart recovery and read-only `multi_pair_scan` browser job queueing. |
-| `revolut_x_trader/evaluation/event_backtester.py` | Zero-look-ahead historical event-driven backtester (returns `evaluable: False` when suitable timestamped news is absent). |
+| `revolut_x_trader/engine/session_runner.py` | 7-day runner: intelligence, queue scan, wait for worker, validate, then trade. Single-instance lock, restart recovery, explicit session start. |
+| `revolut_x_trader/evaluation/event_backtester.py` | Replays only committee theses recorded near publication; separate price-only reaction study; `evaluable: false` with the missing data otherwise. |
 | `revolut_x_trader/market/indicators.py` | Pure NumPy/Python EMA(20/50/200), RSI(14), MACD(12/26/9), ATR(14), momentum, volatility, S&R levels, order-book imbalance, correlations. |
 | `revolut_x_trader/market/data_feed.py` | Browser snapshot reader + cached read-only public OHLCV warm-up (Kraken public candles strictly for indicator history, never execution). |
 | `revolut_x_trader/engine/decision.py` | Combines verified news + technical confirmation + liquidity into full `TradeProposal` objects. |
@@ -56,40 +60,23 @@ This guide gives an independent AI reviewer (or human engineer) full context on 
 
 ---
 
-## 3. Verified Baseline vs. Known Gaps
+## 3. Verified vs. Not Verified (2026-12-31)
 
-**Verified live (read-only / PAPER):**
-- Live batched `multi_pair_scan` across `BTC-USD`, `ETH-USD`, `SOL-USD`, `XRP-USD` on `exchange.revolut.com` passed with **8/8 required ARIA landmarks** (`ui_drift_detected: false`).
-- Read-only `Limit` tab switching verified `Execution` (`Allow-Taker`), `Time in force` (`Good-till-Canceled`), `Quantity`, `Amount`, and the limit price textbox.
-- 12/14 RSS feeds returned HTTP `200`; `Associated Press (via Google News)` and `CoinDesk` returned HTTP `429` (handled gracefully without halting collection).
-- `pytest -v`: 17/17 passing.
+**Verified:**
+- Automated tests, mypy and ruff (see the latest CI run for exact counts).
+- All 27 news feeds and 12 FRED series answered a live fetch.
+- Earlier read-only Antigravity scans reached the Revolut X trade pages and matched the required landmarks.
 
-**Known areas NOT yet verified live (high-priority review targets):**
-- Authenticated Revolut X session DOM (real balance cards, Open orders tab, Order history tab, filled/partial-fill rows, post-submit confirmation modal).
-- Live order execution (`submit_and_verify` and `reconcile_timeout`) has only been unit-checked / script-linted — never executed with real money.
-- Historical candle warm-up and `PAPER` cycle latency can be improved (parallelize Kraken OHLCV fetches, tighten timeouts, add retry/backoff on HTTP 429 feeds).
-
----
+**Not verified:**
+- A live Antigravity worker completing the job protocol end to end with EUR bid/ask.
+- A multi-day forward run, and any profitability.
+- Authenticated-session DOM (balances, open orders, order history).
+- Live order execution: never run; `LIVE` stays locked.
 
 ## 4. Suggested Review Checklist
 
-1. **Browser Automation & Selector Resilience**
-   - In `revolut_x_trader/browser/parsers.py`: improve `order_book_text` parsing when Revolut X concatenates `Price`, `Value`, and `Sum` without spaces (e.g. `49,184.955.00K5.00K`), so `best_bid`/`best_ask` and top-of-book depth are populated reliably from live scans.
-   - In `revolut_x_trader/browser/scripts.py`: check `compile_prepare_order_script` and `compile_submit_and_verify_order_script` on the `Limit` tab (disambiguating the 2 matches of `getByLabel(/limit\s*price|price/i)` and parsing `Execution`/`Time in force`).
-   - Check authenticated `Open orders` / `Order history` parsing and partial-fill / rejection detection.
-2. **Risk, Idempotency & Timeout Safety**
-   - Audit `RiskManager.evaluate_proposal()` for edge cases: SELL orders without an existing long position in spot mode, partial fills, exposure accounting across base-asset SELL/BUY, rounding/precision rules per pair, daily PnL UTC vs local midnight, and concurrency/race conditions between dashboard `/api/cycle` and CLI `loop`.
-   - Audit `compile_submit_and_verify_order_script()` slippage check regex escaping and confirmation dialog handling.
-   - Audit `browser_queue` lifecycle so failed/stale `PENDING` jobs cannot silently pile up or execute later.
-3. **News Intelligence & Rate Limits**
-   - Evaluate HTTP `429` handling and alternative feeds for AP / CoinDesk / Reuters.
-   - Audit clustering false positives/negatives in `cluster_news_items()`, timezone handling, and the `already_reacted` heuristic (currently checks fixed `3.5%` move rather than ATR-relative `already_reacted_atr_multiplier` from config).
-4. **Trading Logic, Indicators & Evaluation**
-   - Review `evaluate_pair()` asymmetry (`RSI oversold` adds `+0.20`, so in a downtrend XRP with `RSI 32.9` got `SELL` signal even when oversold — check whether mean-reversion vs momentum rules conflict).
-   - Review `PaperBrowserExecutionAdapter` handling of `SELL` when flat (currently marks `OPEN` with `pnl_quote=0.0`).
-   - Review `StrategyRegistry.test_and_promote()` (should run an actual walk-forward / replay backtest across recorded candles & signals rather than checking total closed trade PnL).
-   - Review `MarketDataFeed.fetch_public_ohlcv_warmup()` async/parallelization and caching.
-5. **Credit Optimization & Observability**
-   - Audit Ollama prompt schemas, retry/availability re-checking (currently caches `_available=False` forever on transient startup failure), and dashboard auto-refresh efficiency.
-6. **Tests & CI**
-   - Recommend high-value missing unit tests, property/edge-case tests, and a GitHub Actions workflow (`pytest` + static check that no forbidden `webview_browser` API tokens exist in `scripts.py`).
+1. `browser/scripts.py` / `parsers.py`: does a real EUR scan always yield `order_book_text` that parses to bid and ask?
+2. `engine/macro_ai.py`: can any path produce a BUY without citations, six roles, four assets, counter-thesis, invalidation and an approving red-team call?
+3. `engine/dual_paper.py`: does cash + invested reconcile with realised and unrealised PnL after partial closes?
+4. `news/analyzer.py`: clustering false merges, especially when matching a correction to an earlier event.
+5. `engine/session_runner.py`: behaviour across sleep, restart and worker loss.

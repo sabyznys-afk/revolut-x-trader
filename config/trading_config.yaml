@@ -27,6 +27,9 @@ browser:
   portfolio_cache_ttl_seconds: 120
   require_pair_match: true
   halt_on_ui_drift: true
+  job_ttl_seconds: 600      # unclaimed job expiry
+  job_lease_seconds: 300    # claimed job with no result
+  worker_wait_seconds: 180  # how long one runner tick waits for the worker
 
 live_trading:
   enabled: false                  # USER MUST SET true TO ENABLE LIVE TRADING
@@ -135,7 +138,12 @@ dual_paper:
     require_bid_ask_for_paper_fill: true
     max_correlated_event_exposure_pct: 25.0
     max_event_horizon_hours: 168
-    prompt_version: "macro_committee_v1"
+    prompt_version: "macro_committee_v2"
+    entry_window_hours: 6              # a thesis older than this opens nothing
+    max_new_analyses_per_cycle: 3
+    require_independent_challenge: true # separate red-team call; fail-closed
+    reasoning_timeout_seconds: 420
+    reasoning_num_ctx: 12288
     min_ai_confidence: 0.50
     min_source_reliability: 0.70
   accounts:

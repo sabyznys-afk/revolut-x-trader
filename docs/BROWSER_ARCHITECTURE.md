@@ -30,14 +30,12 @@ This document records the **verified** capabilities and boundaries of Google Ant
   - Summary groups: `Quantity`, `Reference price` (`Market` tab), `Execution` (`Allow-Taker`) + `Time in force` (`Good-till-Canceled`) (`Limit` tab), `Amount`, `TP/SL`
   - **Live EUR pairs verified (`2026-12-31`):** `BTC-EUR` (`€46,729.30`, `0.03%` spread), `ETH-EUR` (`€1,507.87`, `0.03%` spread), `SOL-EUR` (`€56.325`, `0.04%` spread), and `XRP-EUR` (`€0.7016`, `0.07%` spread) are all available under the `EUR` selector tab and `/trade/*-EUR` routes. Unauthenticated Market Buy forms display no explicit minimum order text (`placeholder="€0"`).
 
-## 3. Credit-Minimizing Execution Bridge
+## 3. File + SQLite Job Bridge
 
-Because Python cannot directly call into Antigravity's isolated `webview_browser` worker, the system uses a **batched file + SQLite job bridge** (`data/browser_queue/`):
-
-1. Local Python scripts (`revolut_x_trader/browser/scripts.py`) compile **single-shot, batched Playwright-locator JavaScript** snippets (e.g., scan all 4 pairs in one script, or fill & preview an order form in one script).
-2. Jobs are queued in `data/browser_queue/pending/` and tracked in SQLite (`browser_jobs`).
-3. The Antigravity `browser` subagent executes the compiled script in a single turn against the **existing Revolut X tab** — zero AI reasoning about individual clicks or price reads.
-4. Returned JSON is ingested deterministically via `python run_bot.py ingest-browser <job_id> <result.json>`, validated by `parsers.py` and `check_ui_drift(...)`, and stored in SQLite.
+Python cannot call Antigravity's isolated `webview_browser` worker, so local code compiles single-shot
+Playwright-locator scripts, queues them under `data/browser_queue/`, and ingests the JSON that an
+Antigravity agent returns. The full protocol, lifecycle and recovery rules are in
+[ANTIGRAVITY_WORKER.md](ANTIGRAVITY_WORKER.md). The paper worker dispatches read-only observation jobs only.
 
 ## 4. Authentication, MFA & Safety Rules
 
@@ -46,6 +44,7 @@ Because Python cannot directly call into Antigravity's isolated `webview_browser
 - If a login prompt, MFA challenge, CAPTCHA, or unexpected page state appears, execution stops cleanly and reports the state.
 - If any required ARIA landmark disappears (`ui_drift_detected = true`), LIVE trading is locked immediately until `config/selectors_revolut_x.yaml` is reviewed and updated.
 
-## 5. Optional Alternative: Existing Local Google Chrome via Chrome DevTools MCP
+## 5. No Other Browser
 
-If in the future you prefer connecting to an already-open desktop Google Chrome (v144+) session with remote debugging enabled (`chrome://inspect/#remote-debugging`), Antigravity's official **Chrome DevTools** plugin (`antigravity-plugins-official/plugin/chrome-devtools-plugin`) can drive that authenticated Chrome profile. This repository stays built around Antigravity's **native built-in browser** by default and never silently launches an unrelated browser instance.
+Observations come only from Antigravity's built-in browser. External Chrome, DevTools-protocol
+attachment and any separate browser instance are not used.

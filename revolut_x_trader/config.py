@@ -172,7 +172,7 @@ class MacroEngineConfig(BaseModel):
     require_bid_ask_for_paper_fill: bool = True
     max_correlated_event_exposure_pct: float = 25.0
     max_event_horizon_hours: int = 168
-    prompt_version: str = "macro_committee_v1"
+    prompt_version: str = "macro_committee_v2"
     min_ai_confidence: float = 0.50
     min_source_reliability: float = 0.70
     entry_window_hours: int = 6              # a thesis may only be entered this soon after forming

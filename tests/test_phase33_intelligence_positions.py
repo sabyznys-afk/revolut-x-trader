@@ -13,6 +13,8 @@ from revolut_x_trader.engine.macro_ai import MacroEventEngine
 from revolut_x_trader.evaluation.event_backtester import EventDrivenBacktester
 from revolut_x_trader.models import Candle, InvestmentThesis, NewsItem, ScenarioForecast
 from revolut_x_trader.news.analyzer import NewsAnalyzer, _detect_assets
+from revolut_x_trader.news.collector import parse_feed_xml
+from revolut_x_trader.news.sources import NEWS_SOURCES
 from tests.test_macro_event_engine import (
     FakeOllama,
     _confirmed_event,
@@ -25,6 +27,12 @@ from tests.test_macro_event_engine import (
 def test_keywords_match_whole_words_and_never_default_to_btc():
     assert _detect_assets("A method to resolve the warning") == []
     assert _detect_assets("Ether and Solana rally") == ["ETH", "SOL"]
+
+
+@pytest.mark.parametrize("pub", ["", "not a date", "Fri, 01 Jan 2100 00:00:00 GMT"], ids=["missing", "garbage", "future"])
+def test_unreliable_publication_times_are_flagged(pub):
+    xml = f"<rss><channel><item><title>Policy note</title><link>https://example.org/a</link><pubDate>{pub}</pubDate></item></channel></rss>"
+    assert parse_feed_xml(xml, NEWS_SOURCES[0])[0].timestamp_estimated
 
 
 def _item(title, fingerprint, retraction=False):
