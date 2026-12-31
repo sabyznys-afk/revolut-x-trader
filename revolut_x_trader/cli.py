@@ -4,7 +4,7 @@ import sys
 import time
 from pathlib import Path
 
-from revolut_x_trader.browser.bridge import AntigravityNativeBrowserAdapter
+from revolut_x_trader.browser.bridge import AntigravityNativeBrowserAdapter, JobStateError
 from revolut_x_trader.config import load_config
 from revolut_x_trader.engine.dual_paper import DualPaperEngine
 from revolut_x_trader.engine.orchestrator import TradingOrchestrator
@@ -40,6 +40,16 @@ def main(argv: list[str] | None = None) -> int:
     p_ingest.add_argument("--file", required=True, help="Path to JSON result file")
 
     sub.add_parser("status", help="Show system status, auth state, UI drift, and performance summary")
+
+    sub.add_parser("browser-worker-status", help="Show open browser jobs, inbox paths and last worker activity")
+    p_worker = sub.add_parser("browser-worker", help="Protocol used by the Antigravity worker to claim and return jobs")
+    p_worker.add_argument("action", choices=["next", "submit", "fail"])
+    p_worker.add_argument("--job-id", default=None)
+    p_worker.add_argument("--file", default=None, help="Result JSON (submit)")
+    p_worker.add_argument("--error", default="Worker reported failure", help="Reason (fail)")
+
+    p_dp_start = sub.add_parser("dual-paper-start", help="Create the PAPER_NEWS_MACRO_V1 session (archives any previous one)")
+    p_dp_start.add_argument("--reset-accounts", action="store_true", help="Required if accounts hold history; it is archived first")
 
     p_stop = sub.add_parser("emergency-stop", help="Activate immediate Emergency STOP lock")
     p_stop.add_argument("--reason", default="CLI emergency stop")
@@ -106,9 +116,43 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "ingest-browser":
-        payload = json.loads(Path(args.file).read_text(encoding="utf-8"))
-        summary = adapter.queue.ingest_result(args.job_id, payload)
+        payload = json.loads(Path(args.file).read_text(encoding="utf-8-sig"))
+        try:
+            summary = adapter.queue.ingest_result(args.job_id, payload)
+        except JobStateError as exc:
+            print(json.dumps({"error": str(exc)}, indent=2))
+            return 1
         print(json.dumps(summary, indent=2))
+        return 0
+
+    if args.command == "browser-worker-status":
+        print(json.dumps(adapter.queue.worker_status(), indent=2))
+        return 0
+
+    if args.command == "browser-worker":
+        if args.action == "next":
+            print(json.dumps(adapter.queue.claim_next() or {"job_id": None, "message": "No open job."}, indent=2))
+            return 0
+        if not args.job_id or (args.action == "submit" and not args.file):
+            parser.error("browser-worker submit needs --job-id and --file; fail needs --job-id")
+        try:
+            if args.action == "fail":
+                adapter.queue.fail_job(args.job_id, args.error)
+                print(json.dumps({"job_id": args.job_id, "status": "FAILED"}, indent=2))
+            else:
+                payload = json.loads(Path(args.file).read_text(encoding="utf-8-sig"))
+                print(json.dumps(adapter.queue.ingest_result(args.job_id, payload), indent=2))
+        except JobStateError as exc:
+            print(json.dumps({"error": str(exc)}, indent=2))
+            return 1
+        return 0
+
+    if args.command == "dual-paper-start":
+        try:
+            print(json.dumps(dual_paper.start_new_session(reset_accounts=args.reset_accounts), indent=2))
+        except ValueError as exc:
+            print(json.dumps({"error": str(exc)}, indent=2))
+            return 1
         return 0
 
     if args.command == "status":
@@ -125,6 +169,7 @@ def main(argv: list[str] | None = None) -> int:
             "ai_calls_local": int(db.get_state("ai_calls_local", "0") or 0),
             "ai_calls_skipped_cache": int(db.get_state("ai_calls_skipped_cache", "0") or 0),
             "performance": orch.evaluator.summary_stats(),
+            "dual_paper_runner": SevenDayPaperSessionRunner(config, db, dual_paper=dual_paper).status(),
         }
         print(json.dumps(status, indent=2))
         return 0
@@ -165,7 +210,13 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "dual-paper-daemon":
         runner = SevenDayPaperSessionRunner(config, db, dual_paper=dual_paper)
         print(f"Starting 7-day PAPER_NEWS_MACRO_V1 runner (interval={args.interval}s, max_ticks={args.max_ticks}, use_ai={not args.no_ai}). LIVE stays LOCKED.")
-        runner.run_loop(interval_seconds=args.interval, max_ticks=args.max_ticks, use_ai=not args.no_ai)
+        try:
+            runner.run_loop(interval_seconds=args.interval, max_ticks=args.max_ticks, use_ai=not args.no_ai)
+        except RuntimeError as exc:
+            print(json.dumps({"error": str(exc)}, indent=2))
+            return 1
+        except KeyboardInterrupt:
+            print("Runner stopped by user. Session and positions are preserved.")
         return 0
 
     if args.command == "eval-events":
