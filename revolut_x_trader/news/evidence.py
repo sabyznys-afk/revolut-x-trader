@@ -1,19 +1,20 @@
 """Primary-source excerpt retrieval so the committee is not reasoning from headlines alone.
 
-Read-only GETs of the article/statement URLs already recorded on an event. Excerpts are
-stored with their retrieval time, so a historical decision can be audited against exactly
-the text it saw. Fetched text is untrusted data and is labelled as such in the prompt.
+Pages are fetched only through `safe_fetch` (allowlist, pinned DNS, checked redirects, size limits).
+Excerpts are stored with retrieval time and content hash, so a decision can be audited against
+exactly the text it saw. Fetched text is untrusted data and is labelled as such in the prompt.
 """
 
+import hashlib
 import html
 import logging
 import re
-from typing import Any
-from urllib.parse import urlparse
+from typing import Any, Callable, Optional
 
 import httpx
 
 from revolut_x_trader.models import NewsEvent, utc_now_iso
+from revolut_x_trader.news.safe_fetch import BlockedURL, safe_get_text
 from revolut_x_trader.storage.db import Database
 
 logger = logging.getLogger("revolut_x_trader.news.evidence")
@@ -26,42 +27,49 @@ def extract_text(page: str) -> str:
     cleaned = _DROP.sub(" ", page)
     paragraphs = re.findall(r"<(?:p|li|h1|h2)\b[^>]*>(.*?)</(?:p|li|h1|h2)\s*>", cleaned, re.I | re.S)
     text = " ".join(_TAG.sub(" ", p) for p in paragraphs) if paragraphs else _TAG.sub(" ", cleaned)
-    return re.sub(r"\s+", " ", html.unescape(text)).strip()
-
-
-def _fetchable(url: str) -> bool:
-    parsed = urlparse(url)
-    host = (parsed.hostname or "").lower()
-    if parsed.scheme != "https" or not host or "." not in host:
-        return False
-    if re.fullmatch(r"[\d.]+", host) or host.endswith((".local", ".internal", ".localhost")):
-        return False
-    return host != "news.google.com" and not parsed.path.lower().endswith(".pdf")
+    text = html.unescape(text)
+    # A page must not be able to forge the delimiters that mark its text as untrusted.
+    text = re.sub(r"<{2,}|>{2,}", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
 
 
 class EvidenceFetcher:
-    def __init__(self, db: Database, timeout_seconds: float = 8.0, max_chars: int = 2500, max_urls: int = 2):
+    def __init__(
+        self,
+        db: Database,
+        max_chars: int = 2500,
+        max_urls: int = 2,
+        fetch_text: Callable[[str], str] = safe_get_text,
+    ):
         self.db = db
-        self.timeout_seconds = timeout_seconds
         self.max_chars = max_chars
         self.max_urls = max_urls
+        self.fetch_text = fetch_text
+
+    def cached(self, event: NewsEvent) -> Optional[list[dict[str, Any]]]:
+        row = self.db.get_ai_cache(f"evidence_{event.id}_{event.revision}")
+        return list(row["response"].get("excerpts", [])) if row else None
 
     def fetch(self, event: NewsEvent) -> list[dict[str, Any]]:
-        cache_key = f"evidence_{event.id}_{event.revision}"
-        cached = self.db.get_ai_cache(cache_key)
-        if cached:
-            return list(cached["response"].get("excerpts", []))
+        stored = self.cached(event)
+        if stored is not None:
+            return stored
         excerpts: list[dict[str, Any]] = []
-        for url in [u for u in event.source_urls if _fetchable(u)][: self.max_urls]:
+        for url in event.source_urls:
+            if len(excerpts) >= self.max_urls:
+                break
             try:
-                with httpx.Client(timeout=self.timeout_seconds, follow_redirects=True) as client:
-                    r = client.get(url, headers={"User-Agent": "Mozilla/5.0 (compatible; RevolutXResearchBot/1.0)"})
-                if r.status_code != 200 or "html" not in r.headers.get("content-type", ""):
-                    continue
-                text = extract_text(r.text[:600_000])
-                if len(text) >= 200:  # paywalls and script shells yield almost nothing
-                    excerpts.append({"url": url, "fetched_at": utc_now_iso(), "text": text[: self.max_chars]})
-            except httpx.HTTPError as exc:
-                logger.debug("Evidence fetch failed for %s: %s", url, exc)
-        self.db.set_ai_cache(cache_key, "evidence", {"excerpts": excerpts})
+                text = extract_text(self.fetch_text(url))
+            except (BlockedURL, httpx.HTTPError, ValueError) as exc:
+                logger.debug("Evidence not retrieved from %s: %s", url, exc)
+                continue
+            if len(text) >= 200:  # paywalls and script shells yield almost nothing
+                excerpt = text[: self.max_chars]
+                excerpts.append({
+                    "url": url,
+                    "fetched_at": utc_now_iso(),
+                    "content_hash": hashlib.sha256(excerpt.encode("utf-8")).hexdigest(),
+                    "text": excerpt,
+                })
+        self.db.set_ai_cache(f"evidence_{event.id}_{event.revision}", "evidence", {"excerpts": excerpts})
         return excerpts
