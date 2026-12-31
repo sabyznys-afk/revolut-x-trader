@@ -12,6 +12,7 @@ from revolut_x_trader.engine.session_runner import SevenDayPaperSessionRunner
 from revolut_x_trader.evaluation.event_backtester import EventDrivenBacktester
 from revolut_x_trader.logging_setup import setup_logging
 from revolut_x_trader.market.data_feed import MarketDataFeed
+from revolut_x_trader.research.expectations import ExpectationStore
 from revolut_x_trader.risk.guardrails import RiskManager
 from revolut_x_trader.storage.db import Database
 
@@ -73,6 +74,9 @@ def main(argv: list[str] | None = None) -> int:
     p_dp_reset = sub.add_parser("dual-paper-reset", help="Reset ONE paper account (requires exact --confirm)")
     p_dp_reset.add_argument("--account", required=True, choices=["PAPER_LARGE", "PAPER_SMALL"])
     p_dp_reset.add_argument("--confirm", required=True)
+    p_exp_in = sub.add_parser("expectations-import", help="Record consensus/actual figures from a JSON list you sourced")
+    p_exp_in.add_argument("file")
+    sub.add_parser("expectations-list", help="Show recorded market expectations and their quality status")
     p_export = sub.add_parser("export-dashboard-pages", help="Export sanitized read-only dashboard snapshot to docs/ for GitHub Pages")
     p_export.add_argument("--out-dir", default=None)
 
@@ -243,6 +247,15 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "dual-paper-reset":
         acct = dual_paper.reset_account(args.account, args.confirm)
         print(json.dumps({"reset": acct.account_id, "cash_eur": acct.cash_eur}, indent=2))
+        return 0
+
+    if args.command == "expectations-import":
+        rows = ExpectationStore(db).import_file(Path(args.file))
+        print(json.dumps([{"release_id": o.release_id, "quality_status": o.quality_status} for o in rows], indent=2))
+        return 0
+
+    if args.command == "expectations-list":
+        print(json.dumps([o.model_dump() for o in db.list_expectations()], indent=2))
         return 0
 
     if args.command == "export-dashboard-pages":

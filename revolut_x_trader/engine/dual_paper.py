@@ -24,6 +24,7 @@ from revolut_x_trader.market.fx import FxRateService, decompose_pnl_eur, quote_t
 from revolut_x_trader.market.indicators import analyze_technicals, compute_correlations
 from revolut_x_trader.market.macro_context import MacroContextService
 from revolut_x_trader.market.quality import check_snapshot
+from revolut_x_trader.market.scan_proof import verify_scan
 from revolut_x_trader.news.evidence import EvidenceFetcher
 from revolut_x_trader.models import (
     FxRate,
@@ -1119,8 +1120,12 @@ class DualPaperEngine:
             if t.pair and now - _parse_iso(t.created_at) <= window and not (t.expires_at and now >= _parse_iso(t.expires_at))
         ]
 
-    def execute_cycle(self, intel: dict[str, Any]) -> dict[str, Any]:
-        """Manage positions and apply shared theses using only currently validated observations."""
+    def latest_scan_job_id(self) -> Optional[str]:
+        jobs = [j for j in self.db.list_browser_jobs(50, statuses=("VALIDATED",)) if j.job_type == "multi_pair_scan"]
+        return max(jobs, key=lambda j: j.created_at).id if jobs else None
+
+    def execute_cycle(self, intel: dict[str, Any], scan_job_id: Optional[str] = None) -> dict[str, Any]:
+        """Manage positions on validated observations; open new ones only against this cycle's scan."""
         session, accounts = self.ensure_initialized()
         stopped, stop_reason = self.risk.is_emergency_stopped()
         target_pairs: list[str] = intel["pairs"]
@@ -1136,8 +1141,11 @@ class DualPaperEngine:
             if not ok:
                 stale[pair] = reason
 
-        # The seven-day clock starts at the first fully validated Revolut X observation.
-        if session.status == "PAUSED" and not stale and not stopped and session.strategy_name == self.config.dual_paper.strategy_name:
+        # A cached snapshot from an earlier cycle can mark a position, but never authorise an entry.
+        proof = verify_scan(self.db, scan_job_id, target_pairs, self._max_age())
+
+        # The seven-day clock starts at the first fully validated Revolut X scan.
+        if session.status == "PAUSED" and proof.ok and not stopped and session.strategy_name == self.config.dual_paper.strategy_name:
             session = self.activate_session()
 
         exits_by_acct = {aid: self.manage_open_positions(aid, snapshots, news_events, fx_rate) for aid in accounts}
@@ -1146,13 +1154,14 @@ class DualPaperEngine:
         # A session from another strategy or one that has finished never opens new risk.
         entries_allowed = (
             not stopped
+            and proof.ok
             and session.status == "ACTIVE"
             and datetime.now(timezone.utc) < _parse_iso(session.ends_at)
             and session.strategy_name == self.config.dual_paper.strategy_name
         )
         if entries_allowed:
             for thesis in self.pending_theses():
-                snap = snapshots.get(thesis.pair or "")
+                snap = proof.snapshots.get(thesis.pair or "")
                 if snap is None:
                     continue
                 prop = self.macro_engine.thesis_to_proposal(thesis, snap, intel["technicals"].get(thesis.pair))
@@ -1170,13 +1179,15 @@ class DualPaperEngine:
                     or not any(p.pair == prop.pair for p in self.db.list_paper_positions(aid))
                 ):
                     continue
-                dec, _, _ = self.evaluate_account_for_signal(aid, prop, snapshots[prop.pair], fx_rate, thesis=thesis)  # type: ignore[arg-type]
+                dec, _, _ = self.evaluate_account_for_signal(aid, prop, proof.snapshots.get(prop.pair) or snapshots[prop.pair], fx_rate, thesis=thesis)  # type: ignore[arg-type]
                 decisions_by_acct[aid].append(dec.model_dump())
 
         if not shared:
             ai_down = any(not a.get("ai_available") for a in intel["analyses"])
             if stopped:
                 code, reason = "SKIPPED_EMERGENCY_STOP", f"Emergency STOP active: {stop_reason}"
+            elif not proof.ok:
+                code, reason = "WAITING_FOR_BROWSER_WORKER", "No validated Revolut X scan this cycle: " + "; ".join(proof.failures[:3])
             elif not intel["use_ai"]:
                 code, reason = "NO_TRADE", "AI committee skipped (--no-ai); monitoring existing positions only."
             elif ai_down:
@@ -1208,6 +1219,7 @@ class DualPaperEngine:
             "fx_rate": fx_rate.model_dump(),
             "pairs_scanned": target_pairs,
             "stale_pairs": stale,
+            "scan": proof.summary(),
             "events_analyzed": len(intel["analyses"]),
             "analyses": intel["analyses"],
             "theses": intel["theses"],
@@ -1229,7 +1241,8 @@ class DualPaperEngine:
         if not self.db.acquire_lock("dual_paper_cycle", owner, ttl_seconds=1800):
             return {"timestamp": utc_now_iso(), "skipped": True, "reason": "Another dual paper cycle is running."}
         try:
-            return self.execute_cycle(self.gather_intelligence(skip_news_fetch, use_ai, pairs))
+            intel = self.gather_intelligence(skip_news_fetch, use_ai, pairs)
+            return self.execute_cycle(intel, scan_job_id=self.latest_scan_job_id())
         finally:
             self.db.release_lock("dual_paper_cycle", owner)
 
@@ -1275,9 +1288,13 @@ class DualPaperEngine:
         max_daily_loss_eur = round(equity_eur * (acfg.max_daily_loss_pct / 100.0), 2)
 
         open_entry_costs = round(sum(p.entry_fee_eur + p.entry_fx_cost_eur for p in positions), 4)
-        recon_residual = round(
-            equity_eur - (acct.starting_capital_eur + acct.realized_pnl_eur + unrealized_eur - open_entry_costs), 2
+        # Compare unrounded sums: rounding each term first invents cent-level "discrepancies".
+        exact_equity = acct.cash_eur + sum(p.quantity_base * p.current_price_eur for p in positions)
+        exact_ledger = (
+            acct.starting_capital_eur + acct.realized_pnl_eur
+            + sum(p.unrealized_pnl_eur for p in positions) - open_entry_costs
         )
+        recon_residual = round(exact_equity - exact_ledger, 2)
 
         return {
             "account_id": account_id,

@@ -21,7 +21,6 @@ from typing import Any, Iterator, Optional
 from revolut_x_trader.browser.bridge import OPEN_JOB_STATUSES, AntigravityNativeBrowserAdapter
 from revolut_x_trader.config import AppConfig
 from revolut_x_trader.engine.dual_paper import DualPaperEngine
-from revolut_x_trader.market.quality import check_snapshot
 from revolut_x_trader.models import PaperSessionRecord, new_id, utc_now_iso
 from revolut_x_trader.risk.guardrails import RiskManager
 from revolut_x_trader.storage.db import Database
@@ -155,13 +154,6 @@ class SevenDayPaperSessionRunner:
             time.sleep(2)
         return {"job_id": job_id, "status": job.status if job else "UNKNOWN", "error": job.error if job else None}
 
-    def _all_pairs_fresh(self) -> bool:
-        max_age = self.config.dual_paper.macro_engine.max_snapshot_age_seconds
-        return all(
-            check_snapshot(self.dual.market_feed.get_latest_browser_snapshot(p), max_age, require_bid_ask=True)[0]
-            for p in self.config.dual_paper.pairs
-        )
-
     def run_single_tick(
         self,
         queue_browser_scan: bool = False,
@@ -199,16 +191,14 @@ class SevenDayPaperSessionRunner:
                 job_id = self._ensure_scan_job()
                 scan = self._await_job(job_id, wait_seconds)
 
-            session, _ = self.dual.ensure_initialized()
-            cycle: Optional[dict[str, Any]] = None
-            if session.status == "ACTIVE" or self._all_pairs_fresh():
-                cycle = self.dual.execute_cycle(intel)
+            # Always run: open positions are monitored even when the scan failed; entries are not possible then.
+            cycle = self.dual.execute_cycle(intel, scan_job_id=job_id)
             self.db.set_state("dual_paper_last_tick", utc_now_iso())
             return {
                 "timestamp": utc_now_iso(),
                 "queued_browser_scan_job": job_id,
                 "scan": scan,
-                "waiting_for_browser_worker": cycle is None or bool(cycle.get("stale_pairs")),
+                "waiting_for_browser_worker": not cycle["scan"]["ok"],
                 "cycle": cycle,
             }
         finally:

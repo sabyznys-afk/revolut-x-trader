@@ -1,5 +1,7 @@
 import json
 import sqlite3
+import threading
+from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Optional
@@ -12,6 +14,7 @@ from revolut_x_trader.models import (
     EvaluationReport,
     FxRate,
     InvestmentThesis,
+    MarketExpectationObservation,
     MarketSnapshot,
     NewsEvent,
     OrderRecord,
@@ -117,6 +120,12 @@ CREATE TABLE IF NOT EXISTS market_snapshots (
     ui_drift_detected INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_mkt_pair_ts ON market_snapshots(pair, timestamp DESC);
+
+CREATE TABLE IF NOT EXISTS market_expectations (
+    release_id TEXT PRIMARY KEY,
+    published_at TEXT NOT NULL,
+    payload_json TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS candles (
     pair TEXT NOT NULL,
@@ -515,12 +524,25 @@ class Database:
     def __init__(self, db_path: Path):
         self.db_path = db_path
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._local = threading.local()
         self._init_schema()
 
-    def connect(self) -> sqlite3.Connection:
+    def _open(self) -> sqlite3.Connection:
         conn = sqlite3.connect(str(self.db_path), timeout=30.0)
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA busy_timeout=30000")
+        # WAL + NORMAL: commits survive a process crash without an fsync each. Only a power
+        # cut can lose the last transactions, never corrupt the file.
+        conn.execute("PRAGMA synchronous=NORMAL")
+        return conn
+
+    def connect(self) -> sqlite3.Connection:
+        """This thread's connection. Reused because closing the last connection checkpoints the
+        WAL, which costs seconds per write on slow disks. `with` commits but does not close."""
+        conn: Optional[sqlite3.Connection] = getattr(self._local, "conn", None)
+        if conn is None:
+            conn = self._open()
+            self._local.conn = conn
         return conn
 
     def _ensure_column(self, conn: sqlite3.Connection, table: str, column: str, definition: str) -> None:
@@ -529,7 +551,8 @@ class Database:
             conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
 
     def _init_schema(self) -> None:
-        with self.connect() as conn:
+        # A throwaway connection: the schema script sets pragmas that must not leak into queries.
+        with closing(self._open()) as conn, conn:
             conn.executescript(SCHEMA_SQL)
             # Idempotent column migrations for pre-Phase-2 databases
             self._ensure_column(conn, "orders", "filled_quote_amount", "REAL NOT NULL DEFAULT 0.0")
@@ -539,6 +562,7 @@ class Database:
             self._ensure_column(conn, "orders", "submit_job_id", "TEXT")
             self._ensure_column(conn, "orders", "reconcile_job_id", "TEXT")
             self._ensure_column(conn, "orders", "is_simulated", "INTEGER NOT NULL DEFAULT 0")
+            self._ensure_column(conn, "market_snapshots", "job_id", "TEXT")
             self._ensure_column(conn, "browser_jobs", "proposal_id", "TEXT")
             self._ensure_column(conn, "browser_jobs", "order_id", "TEXT")
             self._ensure_column(conn, "browser_jobs", "expires_at", "TEXT")
@@ -665,7 +689,7 @@ class Database:
     def acquire_lock(self, lock_name: str, owner_id: str, ttl_seconds: int = 120) -> bool:
         now = datetime.now(timezone.utc)
         expires = now + timedelta(seconds=ttl_seconds)
-        conn = self.connect()
+        conn = self._open()
         try:
             conn.isolation_level = None
             conn.execute("BEGIN IMMEDIATE")
@@ -731,7 +755,7 @@ class Database:
             conn.commit()
 
     def increment_state_int(self, key: str, delta: int = 1) -> int:
-        conn = self.connect()
+        conn = self._open()
         try:
             conn.isolation_level = None
             conn.execute("BEGIN IMMEDIATE")
@@ -1016,8 +1040,8 @@ class Database:
                     id, pair, source, timestamp, last_price, index_price, change_24h_pct,
                     high_24h, low_24h, best_bid, best_ask, spread_pct, bid_depth_pct, ask_depth_pct,
                     asks_json, bids_json, available_quote_balance, available_base_balance,
-                    authenticated, raw_url, ui_drift_detected
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    authenticated, raw_url, ui_drift_detected, job_id
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     snap.id,
@@ -1041,6 +1065,7 @@ class Database:
                     int(snap.authenticated),
                     snap.raw_url,
                     int(snap.ui_drift_detected),
+                    snap.job_id,
                 ),
             )
             conn.commit()
@@ -1053,7 +1078,20 @@ class Database:
             ).fetchone()
         if not r:
             return None
+        return self._row_to_snapshot(r)
+
+    def get_job_snapshot(self, job_id: str, pair: str) -> Optional[MarketSnapshot]:
+        with self.connect() as conn:
+            r = conn.execute(
+                "SELECT * FROM market_snapshots WHERE job_id = ? AND pair = ? ORDER BY timestamp DESC LIMIT 1",
+                (job_id, pair.upper()),
+            ).fetchone()
+        return self._row_to_snapshot(r) if r else None
+
+    @staticmethod
+    def _row_to_snapshot(r: sqlite3.Row) -> MarketSnapshot:
         return MarketSnapshot(
+            job_id=r["job_id"],
             id=r["id"],
             pair=r["pair"],
             source=r["source"],
@@ -1076,6 +1114,26 @@ class Database:
             raw_url=r["raw_url"],
             ui_drift_detected=bool(r["ui_drift_detected"]),
         )
+
+    # --- recorded market expectations ---------------------------------------
+    def save_expectation(self, obs: MarketExpectationObservation) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO market_expectations(release_id, published_at, payload_json) VALUES (?, ?, ?)",
+                (obs.release_id, obs.published_at, obs.model_dump_json()),
+            )
+
+    def get_expectation(self, release_id: str) -> Optional[MarketExpectationObservation]:
+        with self.connect() as conn:
+            r = conn.execute("SELECT payload_json FROM market_expectations WHERE release_id = ?", (release_id,)).fetchone()
+        return MarketExpectationObservation.model_validate_json(r["payload_json"]) if r else None
+
+    def list_expectations(self, limit: int = 200) -> list[MarketExpectationObservation]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT payload_json FROM market_expectations ORDER BY published_at DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return [MarketExpectationObservation.model_validate_json(r["payload_json"]) for r in rows]
 
     def save_candles(self, candles: list[Candle]) -> None:
         if not candles:
@@ -1304,7 +1362,7 @@ class Database:
 
     def reserve_order_atomic(self, order: OrderRecord) -> tuple[bool, OrderRecord]:
         """Atomically insert an order guarded by unique idempotency_key inside BEGIN IMMEDIATE."""
-        conn = self.connect()
+        conn = self._open()
         try:
             conn.isolation_level = None
             conn.execute("BEGIN IMMEDIATE")
@@ -2100,7 +2158,7 @@ class Database:
             conn.commit()
 
     def save_paper_order_atomic(self, order: PaperAccountOrder) -> bool:
-        conn = self.connect()
+        conn = self._open()
         try:
             conn.isolation_level = None
             conn.execute("BEGIN IMMEDIATE")

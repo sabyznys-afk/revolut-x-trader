@@ -293,6 +293,7 @@ class BrowserJobQueue:
             return None, reason
         if job and (parse_iso(job.created_at) - parse_iso(snap.timestamp)).total_seconds() > CLOCK_SKEW_SECONDS:
             return None, "Observation predates the job (replayed or reused result)."
+        snap.job_id = job.id if job else None
         return snap, ""
 
     def ingest_result(self, job_id: Optional[str], result: dict[str, Any]) -> dict[str, Any]:

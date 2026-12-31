@@ -71,6 +71,7 @@ class MarketSnapshot(BaseModel):
     authenticated: bool = False
     raw_url: str = ""
     ui_drift_detected: bool = False
+    job_id: Optional[str] = None  # browser job that produced this observation
 
 
 class Candle(BaseModel):
@@ -594,6 +595,7 @@ class PaperDecisionRecord(BaseModel):
         "SKIPPED_PRICED_IN",
         "SKIPPED_THESIS_EXPIRED",
         "SKIPPED_EMERGENCY_STOP",
+        "WAITING_FOR_BROWSER_WORKER",
         "NO_TRADE",
         "NO_SIGNAL",
     ]
@@ -659,6 +661,24 @@ class CommitteeRoleReview(BaseModel):
     is_ai_estimate: Literal[True] = True
 
 
+class MarketExpectationObservation(BaseModel):
+    """One economic release with the consensus recorded BEFORE it was published."""
+
+    release_id: str
+    country: str
+    indicator: str
+    unit: str
+    published_at: str
+    actual_value: Optional[float] = None
+    consensus_estimate: Optional[float] = None
+    previous_value: Optional[float] = None
+    consensus_source: Optional[str] = None
+    actual_source: Optional[str] = None
+    consensus_retrieved_at: Optional[str] = None
+    recorded_at: str = Field(default_factory=utc_now_iso)
+    quality_status: str = ""
+
+
 class EventAnalysis(BaseModel):
     id: str = Field(default_factory=lambda: new_id("evan"))
     event_id: str
@@ -681,6 +701,7 @@ class EventAnalysis(BaseModel):
     macro_environment: str = ""
     market_expectations: str = "Market consensus expectations unavailable — surprise component cannot be reliably established."
     expectations_available: bool = False
+    expectation_observations: list[dict[str, Any]] = Field(default_factory=list)  # exactly as used
     surprise_assessment: str = "Unknown (expectations unavailable)"
     first_order_impact: str = ""
     second_order_impact: str = ""

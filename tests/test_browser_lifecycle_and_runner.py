@@ -15,6 +15,7 @@ from revolut_x_trader.browser.bridge import AntigravityNativeBrowserAdapter, Job
 from revolut_x_trader.engine.dual_paper import DualPaperEngine
 from revolut_x_trader.engine.session_runner import SevenDayPaperSessionRunner
 from revolut_x_trader.risk.guardrails import RiskManager
+from tests.scan_helpers import validated_scan
 from tests.test_macro_event_engine import (
     FakeOllama,
     _confirmed_event,
@@ -114,7 +115,9 @@ def test_runner_without_worker_waits_and_never_trades(tmp_path):
     cfg, db, fx = _env(tmp_path)
     runner = SevenDayPaperSessionRunner(cfg, db, dual_paper=DualPaperEngine(cfg, db, fx_service=fx))
     tick = runner.run_single_tick(queue_browser_scan=True, skip_news_fetch=True, use_ai=False)
-    assert tick["waiting_for_browser_worker"] is True and tick["cycle"] is None
+    assert tick["waiting_for_browser_worker"] is True and tick["cycle"]["scan"]["ok"] is False
+    assert tick["cycle"]["shared_signals_count"] == 0
+    assert tick["cycle"]["decisions"]["PAPER_LARGE"][0]["decision"] == "WAITING_FOR_BROWSER_WORKER"
     status = runner.status()
     assert status["session"]["status"] == "PAUSED" and status["seven_day_clock_started"] is False
     assert status["runner_state"] == "NOT_RUNNING"
@@ -179,8 +182,7 @@ def test_same_event_is_bought_once_per_account_across_ticks(tmp_path):
     dual = DualPaperEngine(cfg, db, fx_service=fx, macro_engine=macro)
     event = _confirmed_event()
     db.upsert_news_event(event)
-    for pair, price in PRICES.items():
-        db.save_market_snapshot(_fresh_snap(pair, price))
+    validated_scan(cfg, db, PRICES)
     _, thesis = macro.analyze_and_decide(event, {"BTC-EUR": _fresh_snap("BTC-EUR", 46700.0)}, {}, round_trip_cost_pct=0.25)
     assert thesis.status == "ACTIVE" and thesis.challenge["verdict"] == "APPROVE"
 

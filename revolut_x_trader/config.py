@@ -177,7 +177,7 @@ class MacroEngineConfig(BaseModel):
     min_source_reliability: float = 0.70
     entry_window_hours: int = 6              # a thesis may only be entered this soon after forming
     max_new_analyses_per_cycle: int = 3      # bounds local reasoning time per tick
-    require_independent_challenge: bool = True
+    require_red_team_challenge: bool = True  # second call to the SAME reasoning model
     reasoning_timeout_seconds: int = 420
     reasoning_num_ctx: int = 12288
 

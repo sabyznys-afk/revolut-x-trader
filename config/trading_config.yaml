@@ -141,7 +141,7 @@ dual_paper:
     prompt_version: "macro_committee_v2"
     entry_window_hours: 6              # a thesis older than this opens nothing
     max_new_analyses_per_cycle: 3
-    require_independent_challenge: true # separate red-team call; fail-closed
+    require_red_team_challenge: true # second call to the same model, not an independent agent; fail-closed
     reasoning_timeout_seconds: 420
     reasoning_num_ctx: 12288
     min_ai_confidence: 0.50
