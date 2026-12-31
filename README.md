@@ -39,6 +39,7 @@ pytest -v
 
 ## Documentation
 
+- [docs/AI_REVIEW_GUIDE.md](docs/AI_REVIEW_GUIDE.md) — Guide, repository map, non-negotiable constraints, and audit checklist for independent AI reviewers.
 - [docs/BROWSER_ARCHITECTURE.md](docs/BROWSER_ARCHITECTURE.md) — Verified Antigravity `webview_browser` capabilities, Revolut X ARIA selectors, session/MFA rules, and optional Chrome DevTools plugin note.
 - `config/trading_config.yaml` — Mode, risk limits, cache TTLs, pairs, and Ollama configuration.
 - `config/selectors_revolut_x.yaml` — Verified semantic selector registry and UI drift fingerprint list.
