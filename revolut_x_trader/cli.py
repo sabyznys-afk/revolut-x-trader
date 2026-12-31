@@ -8,7 +8,10 @@ from revolut_x_trader.browser.bridge import AntigravityNativeBrowserAdapter
 from revolut_x_trader.config import load_config
 from revolut_x_trader.engine.dual_paper import DualPaperEngine
 from revolut_x_trader.engine.orchestrator import TradingOrchestrator
+from revolut_x_trader.engine.session_runner import SevenDayPaperSessionRunner
+from revolut_x_trader.evaluation.event_backtester import EventDrivenBacktester
 from revolut_x_trader.logging_setup import setup_logging
+from revolut_x_trader.market.data_feed import MarketDataFeed
 from revolut_x_trader.risk.guardrails import RiskManager
 from revolut_x_trader.storage.db import Database
 
@@ -44,11 +47,19 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("emergency-resume", help="Clear Emergency STOP lock")
     sub.add_parser("evaluate", help="Evaluate pending predictions and print performance summary")
 
-    p_dp_cycle = sub.add_parser("dual-paper-cycle", help="Run shared PAPER_TREND_V1 cycle across PAPER_LARGE and PAPER_SMALL")
+    p_dp_cycle = sub.add_parser("dual-paper-cycle", help="Run shared PAPER_NEWS_MACRO_V1 cycle across PAPER_LARGE and PAPER_SMALL")
     p_dp_cycle.add_argument("--skip-news", action="store_true")
     p_dp_cycle.add_argument("--no-ai", action="store_true")
     sub.add_parser("dual-paper-status", help="Print side-by-side PAPER_LARGE vs PAPER_SMALL comparison")
     sub.add_parser("dual-paper-report", help="Write daily JSON reports for both accounts and comparison")
+    sub.add_parser("dual-paper-runner-status", help="Print 7-day forward paper session runner status")
+    p_dp_daemon = sub.add_parser("dual-paper-daemon", help="Run persistent 7-day dual paper session runner (read-only browser scans, NO real orders)")
+    p_dp_daemon.add_argument("--interval", type=int, default=300)
+    p_dp_daemon.add_argument("--max-ticks", type=int, default=None)
+    p_dp_daemon.add_argument("--no-ai", action="store_true")
+    p_eval_ev = sub.add_parser("eval-events", help="Run zero-look-ahead event-driven historical evaluator on stored timestamped news")
+    p_eval_ev.add_argument("--quote", choices=["EUR", "USD"], default="EUR")
+    p_eval_ev.add_argument("--hold-hours", type=int, default=24)
     p_dp_reset = sub.add_parser("dual-paper-reset", help="Reset ONE paper account (requires exact --confirm)")
     p_dp_reset.add_argument("--account", required=True, choices=["PAPER_LARGE", "PAPER_SMALL"])
     p_dp_reset.add_argument("--confirm", required=True)
@@ -144,6 +155,34 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "dual-paper-report":
         print(json.dumps(dual_paper.write_daily_reports(), indent=2))
+        return 0
+
+    if args.command == "dual-paper-runner-status":
+        runner = SevenDayPaperSessionRunner(config, db, dual_paper=dual_paper)
+        print(json.dumps(runner.status(), indent=2))
+        return 0
+
+    if args.command == "dual-paper-daemon":
+        runner = SevenDayPaperSessionRunner(config, db, dual_paper=dual_paper)
+        print(f"Starting 7-day PAPER_NEWS_MACRO_V1 runner (interval={args.interval}s, max_ticks={args.max_ticks}, use_ai={not args.no_ai}). LIVE stays LOCKED.")
+        runner.run_loop(interval_seconds=args.interval, max_ticks=args.max_ticks, use_ai=not args.no_ai)
+        return 0
+
+    if args.command == "eval-events":
+        events = db.list_news_events(limit=500)
+        feed = MarketDataFeed(config, db)
+        quote = args.quote.upper()
+        candles_by_pair = {p: feed.fetch_public_ohlcv_warmup(p) for p in config.dual_paper.pairs if p.endswith(f"-{quote}")}
+        if not candles_by_pair:
+            candles_by_pair = {p: feed.fetch_public_ohlcv_warmup(p) for p in config.allowed_pairs if p.endswith(f"-{quote}")}
+        bt = EventDrivenBacktester(
+            fee_bps=config.dual_paper.execution_rules.taker_fee_bps,
+            slippage_bps=config.dual_paper.execution_rules.slippage_bps,
+            fx_spread_bps=config.dual_paper.fx.fx_spread_bps,
+            hold_hours=args.hold_hours,
+            starting_capital_eur=config.dual_paper.accounts["PAPER_LARGE"].starting_capital_eur,
+        )
+        print(json.dumps(bt.evaluate(events, candles_by_pair, quote_currency=quote), indent=2))
         return 0
 
     if args.command == "dual-paper-reset":

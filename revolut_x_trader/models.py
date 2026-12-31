@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 from typing import Any, Literal, Optional
 from uuid import uuid4
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 def utc_now_iso() -> str:
@@ -97,7 +97,30 @@ class NewsItem(BaseModel):
     occurred_at: Optional[str] = None
     origin_attribution: Optional[str] = None
     is_correction: bool = False
+    is_retraction: bool = False
     categories: list[str] = Field(default_factory=list)
+
+
+EventLifecycleState = Literal[
+    "DETECTED",
+    "VERIFYING",
+    "CONFIRMED",
+    "ANALYZED",
+    "ACTIVE_THESIS",
+    "REACTION_MONITORING",
+    "RESOLVED",
+    "INVALIDATED",
+    "RETRACTED",
+]
+
+CommitteeDecision = Literal[
+    "STRONG_BUY",
+    "BUY",
+    "HOLD",
+    "REDUCE",
+    "EXIT",
+    "NO_TRADE",
+]
 
 
 class NewsEvent(BaseModel):
@@ -106,13 +129,19 @@ class NewsEvent(BaseModel):
     headline: str
     what_happened: str
     occurred_at: str
+    actual_event_at: Optional[str] = None
     published_at: Optional[str] = None
     detected_at: str = Field(default_factory=utc_now_iso)
+    lifecycle_state: EventLifecycleState = "DETECTED"
+    revision: int = 1
+    retracted: bool = False
+    conflicting_reports: list[str] = Field(default_factory=list)
     confirmed: bool = False
     corroborating_sources: list[str] = Field(default_factory=list)
     independent_origins: list[str] = Field(default_factory=list)
     source_urls: list[str] = Field(default_factory=list)
     highest_tier: Literal["official", "wire", "crypto_institutional"] = "wire"
+    source_reliability: float = 0.8
     categories: list[str] = Field(default_factory=list)
     affected_assets: list[str] = Field(default_factory=list)
     sentiment: Literal["BULLISH", "BEARISH", "NEUTRAL", "MIXED"] = "NEUTRAL"
@@ -455,6 +484,12 @@ class PaperAccountPosition(BaseModel):
     unrealized_crypto_pnl_eur: float = 0.0
     unrealized_fx_pnl_eur: float = 0.0
     cost_basis_eur: float = 0.0
+    entry_fee_eur: float = 0.0
+    entry_fx_cost_eur: float = 0.0
+    event_id: Optional[str] = None
+    thesis_id: Optional[str] = None
+    thesis_expires_at: Optional[str] = None
+    correlated_event_cluster: Optional[str] = None
     stop_loss_quote: Optional[float] = None
     take_profit_quote: Optional[float] = None
     opened_at: str = Field(default_factory=utc_now_iso)
@@ -466,8 +501,10 @@ class PaperAccountOrder(BaseModel):
     account_id: str
     session_id: Optional[str] = None
     signal_id: Optional[str] = None
+    event_id: Optional[str] = None
+    thesis_id: Optional[str] = None
     idempotency_key: str
-    strategy_name: str = "PAPER_TREND_V1"
+    strategy_name: str = "PAPER_NEWS_MACRO_V1"
     pair: str
     quote_currency: str = "EUR"
     side: Literal["BUY", "SELL"]
@@ -492,7 +529,9 @@ class PaperAccountTrade(BaseModel):
     account_id: str
     order_id: str
     signal_id: Optional[str] = None
-    strategy_name: str = "PAPER_TREND_V1"
+    event_id: Optional[str] = None
+    thesis_id: Optional[str] = None
+    strategy_name: str = "PAPER_NEWS_MACRO_V1"
     pair: str
     quote_currency: str = "EUR"
     side: Literal["BUY", "SELL"]
@@ -522,7 +561,9 @@ class PaperDecisionRecord(BaseModel):
     account_id: str
     session_id: Optional[str] = None
     signal_id: Optional[str] = None
-    strategy_name: str = "PAPER_TREND_V1"
+    event_id: Optional[str] = None
+    thesis_id: Optional[str] = None
+    strategy_name: str = "PAPER_NEWS_MACRO_V1"
     pair: str
     side: str = "NONE"
     decision: Literal[
@@ -537,6 +578,11 @@ class PaperDecisionRecord(BaseModel):
         "SKIPPED_FX_UNAVAILABLE",
         "SKIPPED_CONFLICT",
         "SKIPPED_SPREAD",
+        "SKIPPED_STALE_SNAPSHOT",
+        "SKIPPED_INCOMPLETE_SNAPSHOT",
+        "SKIPPED_CORRELATED_EXPOSURE",
+        "SKIPPED_AI_UNAVAILABLE",
+        "NO_TRADE",
         "NO_SIGNAL",
     ]
     intended_allocation_eur: float = 0.0
@@ -564,3 +610,115 @@ class PaperEquityPoint(BaseModel):
     drawdown_pct: float
     fx_available: bool = True
     fx_rate_used: Optional[float] = None
+
+
+# --- Phase 3.2: Macro & Geopolitical Event Intelligence Models ---
+class ScenarioForecast(BaseModel):
+    label: Literal["BULL", "BASE", "BEAR"]
+    probability_pct: float
+    expected_return_pct: float
+    description: str
+    is_ai_estimate: Literal[True] = True
+
+
+class AssetImpactAssessment(BaseModel):
+    asset: Literal["BTC", "ETH", "SOL", "XRP"]
+    direction: Literal["BULLISH", "BEARISH", "NEUTRAL", "MIXED"]
+    impact_score: float = 0.0  # -1.0 .. +1.0
+    relevance_dimensions: list[str] = Field(default_factory=list)
+    transmission_note: str = ""
+    confidence: float = 0.5
+    is_ai_estimate: Literal[True] = True
+
+
+class CommitteeRoleReview(BaseModel):
+    role: Literal[
+        "macro_strategist",
+        "geopolitical_analyst",
+        "crypto_analyst",
+        "market_analyst",
+        "risk_analyst",
+        "investment_committee",
+    ]
+    stance: Literal["BULLISH", "BEARISH", "NEUTRAL", "CAUTION", "REJECT"]
+    summary: str
+    key_point: str = ""
+    is_ai_estimate: Literal[True] = True
+
+
+class EventAnalysis(BaseModel):
+    id: str = Field(default_factory=lambda: new_id("evan"))
+    event_id: str
+    event_headline: str
+    source_references: list[str] = Field(default_factory=list)
+    published_at: Optional[str] = None
+    actual_event_at: Optional[str] = None
+    detected_at: str = Field(default_factory=utc_now_iso)
+    verification_status: Literal["CONFIRMED", "UNVERIFIED", "RETRACTED", "CONFLICTING"] = "UNVERIFIED"
+    source_reliability: float = 0.0
+    independent_origins: list[str] = Field(default_factory=list)
+    event_category: str = "macro"
+    affected_assets: list[str] = Field(default_factory=list)
+    is_genuinely_new: bool = True
+    what_happened: str = ""
+    verified_facts: list[str] = Field(default_factory=list)
+    interpretations: list[str] = Field(default_factory=list)
+    speculation_notes: list[str] = Field(default_factory=list)
+    unknowns: list[str] = Field(default_factory=list)
+    macro_environment: str = ""
+    market_expectations: str = "Market consensus expectations unavailable — surprise component cannot be reliably established."
+    expectations_available: bool = False
+    surprise_assessment: str = "Unknown (expectations unavailable)"
+    first_order_impact: str = ""
+    second_order_impact: str = ""
+    transmission_channels: list[str] = Field(default_factory=list)
+    market_reaction_observed: str = ""
+    reaction_in_atrs: Optional[float] = None
+    already_priced_in: bool = False
+    asset_impacts: list[AssetImpactAssessment] = Field(default_factory=list)
+    counter_arguments: list[str] = Field(default_factory=list)
+    ai_available: bool = False
+    model_used: str = "unavailable"
+    prompt_version: str = "macro_committee_v1"
+    created_at: str = Field(default_factory=utc_now_iso)
+
+
+class InvestmentThesis(BaseModel):
+    id: str = Field(default_factory=lambda: new_id("thesis"))
+    event_id: str
+    analysis_id: str
+    correlated_event_cluster: str
+    selected_asset: Optional[Literal["BTC", "ETH", "SOL", "XRP"]] = None
+    pair: Optional[str] = None
+    committee_decision: CommitteeDecision = "NO_TRADE"
+    action_direction: Literal["BUY", "SELL", "NONE"] = "NONE"
+    bull_scenario: ScenarioForecast
+    base_scenario: ScenarioForecast
+    bear_scenario: ScenarioForecast
+    all_forecasts_are_ai_estimates: Literal[True] = True
+    expected_horizon_hours: int = 24
+    main_catalyst: str = ""
+    thesis_summary: str = ""
+    supporting_evidence: list[str] = Field(default_factory=list)
+    key_risks: list[str] = Field(default_factory=list)
+    counter_thesis: str = ""
+    invalidation_conditions: list[str] = Field(default_factory=list)
+    committee_reviews: list[CommitteeRoleReview] = Field(default_factory=list)
+    ai_confidence: float = 0.0
+    uncertainty_note: str = ""
+    gross_expected_value_pct: float = 0.0
+    estimated_round_trip_cost_pct: float = 0.0
+    net_expected_value_pct: float = 0.0
+    validation_errors: list[str] = Field(default_factory=list)
+    status: Literal["ACTIVE", "REJECTED", "INVALIDATED", "RESOLVED", "NO_TRADE"] = "NO_TRADE"
+    model_used: str = "unavailable"
+    prompt_version: str = "macro_committee_v1"
+    expires_at: Optional[str] = None
+    created_at: str = Field(default_factory=utc_now_iso)
+
+    @model_validator(mode="after")
+    def validate_probability_sum(self) -> "InvestmentThesis":
+        total = self.bull_scenario.probability_pct + self.base_scenario.probability_pct + self.bear_scenario.probability_pct
+        if abs(total - 100.0) > 0.2:
+            raise ValueError(f"Scenario probabilities must total 100% (got {total:.2f}%).")
+        return self

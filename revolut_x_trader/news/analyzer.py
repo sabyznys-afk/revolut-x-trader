@@ -423,6 +423,20 @@ class NewsAnalyzer:
 
             occurred_at = min((i.occurred_at or i.published_at) for i in cluster)
             published_at = min(i.published_at for i in cluster)
+            has_retraction = any(i.is_retraction for i in cluster)
+            has_correction = any(i.is_correction for i in cluster)
+            reliability = round(max(i.reliability_weight for i in cluster), 3)
+            revision = (prev.revision + 1) if (prev and (has_correction or has_retraction)) else (prev.revision if prev else 1)
+
+            if has_retraction:
+                lifecycle_state = "RETRACTED"
+                confirmed = False
+            elif confirmed:
+                lifecycle_state = "CONFIRMED"
+            elif len(distinct_sources) >= 1:
+                lifecycle_state = "VERIFYING"
+            else:
+                lifecycle_state = "DETECTED"
 
             already_reacted, reaction_in_atrs, reaction_note = evaluate_market_reaction(
                 affected_assets=affected_assets,
@@ -433,17 +447,23 @@ class NewsAnalyzer:
             )
 
             event = NewsEvent(
+                id=prev.id if prev else None or f"news_{cluster_key[:12]}",
                 cluster_key=cluster_key,
                 headline=primary.title,
                 what_happened=primary.summary or primary.title,
                 occurred_at=occurred_at,
+                actual_event_at=min((i.occurred_at for i in cluster if i.occurred_at), default=None),
                 published_at=published_at,
-                detected_at=utc_now_iso(),
+                detected_at=prev.detected_at if prev else utc_now_iso(),
+                lifecycle_state=lifecycle_state,  # type: ignore[arg-type]
+                revision=revision,
+                retracted=has_retraction,
                 confirmed=confirmed,
                 corroborating_sources=distinct_sources,
                 independent_origins=independent_origins,
                 source_urls=urls[:6],
                 highest_tier=highest_tier,  # type: ignore[arg-type]
+                source_reliability=reliability,
                 categories=categories,
                 affected_assets=affected_assets,
                 sentiment=sentiment,  # type: ignore[arg-type]
@@ -454,12 +474,27 @@ class NewsAnalyzer:
                 reaction_note=reaction_note,
                 reaction_in_atrs=reaction_in_atrs,
                 opportunity_summary=(
-                    f"{sentiment.title()} bias on {', '.join(affected_assets)} — requires technical confirmation."
-                    if confirmed
-                    else "Unverified or single-origin syndicated report; excluded from trade triggers."
+                    "Event retracted — excluded from active theses."
+                    if has_retraction
+                    else (
+                        f"Verified {highest_tier} event affecting {', '.join(affected_assets)} — ready for AI macro committee analysis."
+                        if confirmed
+                        else "Unverified or single-origin syndicated report; excluded from trade triggers."
+                    )
                 ),
                 ai_model_used="deterministic",
             )
+            if prev is None or prev.lifecycle_state != event.lifecycle_state or has_correction or has_retraction:
+                self.db.record_event_lifecycle(
+                    event.id,
+                    event.lifecycle_state,
+                    from_state=prev.lifecycle_state if prev else None,
+                    reason=(
+                        "Retraction detected"
+                        if has_retraction
+                        else ("Correction/update merged (rev " + str(revision) + ")" if has_correction else "Cluster ingested")
+                    ),
+                )
 
             if use_ai and confirmed and impact in ("MEDIUM", "HIGH"):
                 ai_res = self._analyze_with_ollama(event)

@@ -1,5 +1,5 @@
 {
-  "exported_at": "2026-12-31T20:14:58.331212+00:00",
+  "exported_at": "2026-12-31T20:36:42.698323+00:00",
   "snapshot_type": "READ_ONLY_GITHUB_PAGES",
   "system": {
     "active_mode": "PAPER",
@@ -37,8 +37,13 @@
         "headline": "Oil and Treasury yields jump as Trump weighs new strikes on Iran",
         "what_happened": "Wall Street stocks slide as traders fret over spectre of fresh flare-up of hostilities in the Middle East",
         "occurred_at": "2026-12-31T12:33:17+00:00",
+        "actual_event_at": null,
         "published_at": null,
         "detected_at": "2026-12-31T19:30:11.625010+00:00",
+        "lifecycle_state": "DETECTED",
+        "revision": 1,
+        "retracted": false,
+        "conflicting_reports": [],
         "confirmed": true,
         "corroborating_sources": [
           "BBC World",
@@ -50,6 +55,7 @@
           "https://www.ft.com/content/8926a9f4-670c-436a-afd2-c8eab8d94893?syn-25a6b1a6=1"
         ],
         "highest_tier": "wire",
+        "source_reliability": 0.8,
         "categories": [
           "geopolitics",
           "institutional",
@@ -78,8 +84,13 @@
         "headline": "Copper prices jump the most since July 2025 after Trump’s 15% tariff",
         "what_happened": "Copper futures rallied after Trump imposed a 15% U.S. tariff on refined copper imports from Jan. 1. The duty rises to 30% in 2028.",
         "occurred_at": "2026-12-31T19:21:31+00:00",
+        "actual_event_at": null,
         "published_at": null,
         "detected_at": "2026-12-31T19:30:08.250309+00:00",
+        "lifecycle_state": "DETECTED",
+        "revision": 1,
+        "retracted": false,
+        "conflicting_reports": [],
         "confirmed": false,
         "corroborating_sources": [
           "CNBC Top News"
@@ -89,6 +100,7 @@
           "https://www.cnbc.com/2026/12/31/copper-prices-trump-tariff.html"
         ],
         "highest_tier": "wire",
+        "source_reliability": 0.8,
         "categories": [
           "macro",
           "markets",
@@ -117,8 +129,13 @@
         "headline": "Stocks drop on final day of 2026. Plus, how our portfolio may change in 2027",
         "what_happened": "The Investing Club holds its \"Morning Meeting\" every weekday at 10:20 a.m. ET.",
         "occurred_at": "2026-12-31T19:21:39+00:00",
+        "actual_event_at": null,
         "published_at": null,
         "detected_at": "2026-12-31T19:30:07.134501+00:00",
+        "lifecycle_state": "DETECTED",
+        "revision": 1,
+        "retracted": false,
+        "conflicting_reports": [],
         "confirmed": false,
         "corroborating_sources": [
           "CNBC Top News"
@@ -128,6 +145,7 @@
           "https://www.cnbc.com/investingclub/2026/12/31/stocks-drop-on-final-day-of-2026-plus-how-our-portfolio-may-change-in-2027.html"
         ],
         "highest_tier": "wire",
+        "source_reliability": 0.8,
         "categories": [
           "macro",
           "markets",
@@ -153,8 +171,13 @@
         "headline": "California's Rose Parade postponed for first time ever over relentless storm",
         "what_happened": "More than 35,000 customers statewide were without electricity and dozens of flights were delayed Thursday morning.",
         "occurred_at": "2026-12-31T18:59:27+00:00",
+        "actual_event_at": null,
         "published_at": null,
         "detected_at": "2026-12-31T19:30:10.014691+00:00",
+        "lifecycle_state": "DETECTED",
+        "revision": 1,
+        "retracted": false,
+        "conflicting_reports": [],
         "confirmed": false,
         "corroborating_sources": [
           "BBC World"
@@ -164,6 +187,7 @@
           "https://www.bbc.co.uk/news/articles/cm2kkvd35dldo?at_medium=RSS&at_campaign=rss"
         ],
         "highest_tier": "wire",
+        "source_reliability": 0.8,
         "categories": [
           "geopolitics",
           "politics",
@@ -181,6 +205,241 @@
         "reaction_in_atrs": null,
         "opportunity_summary": "Unverified single-source report; excluded from trade triggers.",
         "ai_model_used": "deterministic"
+      }
+    ]
+  },
+  "macro_intelligence": {
+    "strategy_name": "PAPER_NEWS_MACRO_V1",
+    "disclaimer": "Verified facts come from primary/corroborated sources. Scenario probabilities, return forecasts, and EV values are AI estimates, NOT guaranteed outcomes.",
+    "events": [
+      {
+        "id": "news_e5353a1117f7",
+        "cluster_key": "iran-jump-oil-strikes-treasury-trump",
+        "headline": "Oil and Treasury yields jump as Trump weighs new strikes on Iran",
+        "what_happened": "Wall Street stocks slide as traders fret over spectre of fresh flare-up of hostilities in the Middle East",
+        "occurred_at": "2026-12-31T12:33:17+00:00",
+        "actual_event_at": null,
+        "published_at": null,
+        "detected_at": "2026-12-31T19:30:11.625010+00:00",
+        "lifecycle_state": "DETECTED",
+        "revision": 1,
+        "retracted": false,
+        "conflicting_reports": [],
+        "confirmed": true,
+        "corroborating_sources": [
+          "BBC World",
+          "Financial Times"
+        ],
+        "independent_origins": [],
+        "source_urls": [
+          "https://www.bbc.co.uk/news/articles/c6zjjnpp0nmko?at_medium=RSS&at_campaign=rss",
+          "https://www.ft.com/content/8926a9f4-670c-436a-afd2-c8eab8d94893?syn-25a6b1a6=1"
+        ],
+        "highest_tier": "wire",
+        "source_reliability": 0.8,
+        "categories": [
+          "geopolitics",
+          "institutional",
+          "macro",
+          "markets",
+          "politics",
+          "rates",
+          "sanctions"
+        ],
+        "affected_assets": [
+          "BTC"
+        ],
+        "sentiment": "BEARISH",
+        "expected_impact": "MEDIUM",
+        "impact_score": -0.5,
+        "confidence": 0.8,
+        "already_reacted": false,
+        "reaction_note": "No large post-event move detected yet.",
+        "reaction_in_atrs": null,
+        "opportunity_summary": "Bearish bias on BTC — requires technical confirmation.",
+        "ai_model_used": "deterministic"
+      },
+      {
+        "id": "news_f85587165945",
+        "cluster_key": "2025-copper-july-jump-most-prices",
+        "headline": "Copper prices jump the most since July 2025 after Trump’s 15% tariff",
+        "what_happened": "Copper futures rallied after Trump imposed a 15% U.S. tariff on refined copper imports from Jan. 1. The duty rises to 30% in 2028.",
+        "occurred_at": "2026-12-31T19:21:31+00:00",
+        "actual_event_at": null,
+        "published_at": null,
+        "detected_at": "2026-12-31T19:30:08.250309+00:00",
+        "lifecycle_state": "DETECTED",
+        "revision": 1,
+        "retracted": false,
+        "conflicting_reports": [],
+        "confirmed": false,
+        "corroborating_sources": [
+          "CNBC Top News"
+        ],
+        "independent_origins": [],
+        "source_urls": [
+          "https://www.cnbc.com/2026/12/31/copper-prices-trump-tariff.html"
+        ],
+        "highest_tier": "wire",
+        "source_reliability": 0.8,
+        "categories": [
+          "macro",
+          "markets",
+          "politics",
+          "rates"
+        ],
+        "affected_assets": [
+          "BTC",
+          "ETH",
+          "SOL",
+          "XRP"
+        ],
+        "sentiment": "BEARISH",
+        "expected_impact": "MEDIUM",
+        "impact_score": -0.25,
+        "confidence": 0.43,
+        "already_reacted": false,
+        "reaction_note": "No large post-event move detected yet.",
+        "reaction_in_atrs": null,
+        "opportunity_summary": "Unverified single-source report; excluded from trade triggers.",
+        "ai_model_used": "deterministic"
+      },
+      {
+        "id": "news_ab07a850a735",
+        "cluster_key": "2026-2027-change-day-drop-final",
+        "headline": "Stocks drop on final day of 2026. Plus, how our portfolio may change in 2027",
+        "what_happened": "The Investing Club holds its \"Morning Meeting\" every weekday at 10:20 a.m. ET.",
+        "occurred_at": "2026-12-31T19:21:39+00:00",
+        "actual_event_at": null,
+        "published_at": null,
+        "detected_at": "2026-12-31T19:30:07.134501+00:00",
+        "lifecycle_state": "DETECTED",
+        "revision": 1,
+        "retracted": false,
+        "conflicting_reports": [],
+        "confirmed": false,
+        "corroborating_sources": [
+          "CNBC Top News"
+        ],
+        "independent_origins": [],
+        "source_urls": [
+          "https://www.cnbc.com/investingclub/2026/12/31/stocks-drop-on-final-day-of-2026-plus-how-our-portfolio-may-change-in-2027.html"
+        ],
+        "highest_tier": "wire",
+        "source_reliability": 0.8,
+        "categories": [
+          "macro",
+          "markets",
+          "politics",
+          "rates"
+        ],
+        "affected_assets": [
+          "BTC"
+        ],
+        "sentiment": "NEUTRAL",
+        "expected_impact": "LOW",
+        "impact_score": 0.0,
+        "confidence": 0.35,
+        "already_reacted": false,
+        "reaction_note": "No large post-event move detected yet.",
+        "reaction_in_atrs": null,
+        "opportunity_summary": "Unverified single-source report; excluded from trade triggers.",
+        "ai_model_used": "deterministic"
+      },
+      {
+        "id": "news_35ad3ba888b8",
+        "cluster_key": "california-ever-first-parade-postponed-relentless",
+        "headline": "California's Rose Parade postponed for first time ever over relentless storm",
+        "what_happened": "More than 35,000 customers statewide were without electricity and dozens of flights were delayed Thursday morning.",
+        "occurred_at": "2026-12-31T18:59:27+00:00",
+        "actual_event_at": null,
+        "published_at": null,
+        "detected_at": "2026-12-31T19:30:10.014691+00:00",
+        "lifecycle_state": "DETECTED",
+        "revision": 1,
+        "retracted": false,
+        "conflicting_reports": [],
+        "confirmed": false,
+        "corroborating_sources": [
+          "BBC World"
+        ],
+        "independent_origins": [],
+        "source_urls": [
+          "https://www.bbc.co.uk/news/articles/cm2kkvd35dldo?at_medium=RSS&at_campaign=rss"
+        ],
+        "highest_tier": "wire",
+        "source_reliability": 0.8,
+        "categories": [
+          "geopolitics",
+          "politics",
+          "sanctions"
+        ],
+        "affected_assets": [
+          "BTC"
+        ],
+        "sentiment": "NEUTRAL",
+        "expected_impact": "LOW",
+        "impact_score": 0.0,
+        "confidence": 0.35,
+        "already_reacted": false,
+        "reaction_note": "No large post-event move detected yet.",
+        "reaction_in_atrs": null,
+        "opportunity_summary": "Unverified single-source report; excluded from trade triggers.",
+        "ai_model_used": "deterministic"
+      }
+    ],
+    "event_lifecycles": {
+      "news_e5353a1117f7": [],
+      "news_f85587165945": [],
+      "news_ab07a850a735": [],
+      "news_35ad3ba888b8": []
+    },
+    "analyses": [],
+    "theses": [],
+    "decision_history": [
+      {
+        "id": "pdec_5f55a50accda",
+        "account_id": "PAPER_SMALL",
+        "session_id": "psess_40d961e447fd",
+        "signal_id": "sig_567afc1f4a59",
+        "event_id": null,
+        "thesis_id": null,
+        "strategy_name": "PAPER_TREND_V1",
+        "pair": "XRP-EUR",
+        "side": "SELL",
+        "decision": "SKIPPED_SPOT_INVENTORY",
+        "intended_allocation_eur": 0.0,
+        "executable_allocation_eur": 0.0,
+        "estimated_fee_eur": 0.0,
+        "estimated_round_trip_cost_eur": 0.0,
+        "remaining_cash_eur": 500.0,
+        "risk_eur": 0.0,
+        "fx_rate_used": null,
+        "fx_source": "",
+        "reason": "Long-only spot account holds no XRP to sell.",
+        "created_at": "2026-12-31T20:08:55.090591+00:00"
+      },
+      {
+        "id": "pdec_f05c412a7bdd",
+        "account_id": "PAPER_LARGE",
+        "session_id": "psess_40d961e447fd",
+        "signal_id": "sig_567afc1f4a59",
+        "event_id": null,
+        "thesis_id": null,
+        "strategy_name": "PAPER_TREND_V1",
+        "pair": "XRP-EUR",
+        "side": "SELL",
+        "decision": "SKIPPED_SPOT_INVENTORY",
+        "intended_allocation_eur": 0.0,
+        "executable_allocation_eur": 0.0,
+        "estimated_fee_eur": 0.0,
+        "estimated_round_trip_cost_eur": 0.0,
+        "remaining_cash_eur": 10000.0,
+        "risk_eur": 0.0,
+        "fx_rate_used": null,
+        "fx_source": "",
+        "reason": "Long-only spot account holds no XRP to sell.",
+        "created_at": "2026-12-31T20:08:54.968982+00:00"
       }
     ]
   },
@@ -705,7 +964,7 @@
     }
   },
   "dual_paper": {
-    "generated_at": "2026-12-31T20:14:58.368554+00:00",
+    "generated_at": "2026-12-31T20:36:42.737901+00:00",
     "session": {
       "id": "psess_40d961e447fd",
       "strategy_name": "PAPER_TREND_V1",
@@ -777,6 +1036,8 @@
             "account_id": "PAPER_LARGE",
             "session_id": "psess_40d961e447fd",
             "signal_id": "sig_567afc1f4a59",
+            "event_id": null,
+            "thesis_id": null,
             "strategy_name": "PAPER_TREND_V1",
             "pair": "XRP-EUR",
             "side": "SELL",
@@ -873,6 +1134,8 @@
             "account_id": "PAPER_SMALL",
             "session_id": "psess_40d961e447fd",
             "signal_id": "sig_567afc1f4a59",
+            "event_id": null,
+            "thesis_id": null,
             "strategy_name": "PAPER_TREND_V1",
             "pair": "XRP-EUR",
             "side": "SELL",

@@ -35,9 +35,13 @@ This guide gives an independent AI reviewer (or human engineer) full context on 
 | `revolut_x_trader/browser/parsers.py` | Deterministic parsers for Revolut X ticker heading, spread, depth bar, order book rows, available balance, and order previews. |
 | `revolut_x_trader/browser/scripts.py` | Single-shot batched `webview_browser` JS script compiler (`health_check`, `market_snapshot`, `multi_pair_scan`, `portfolio_sync`, `prepare_order`, `submit_and_verify`, `reconcile_timeout`). |
 | `revolut_x_trader/browser/bridge.py` | `BrowserJobQueue`, `OrderPreviewValidator`, `AntigravityNativeBrowserAdapter`, and `PaperBrowserExecutionAdapter`. |
-| `revolut_x_trader/news/sources.py` | 14 curated sources (Fed, ECB, SEC, CFTC, Reuters, AP, BBC, CNBC, FT, Bloomberg, CoinDesk, The Block, Cointelegraph). |
-| `revolut_x_trader/news/collector.py` | Async `httpx` RSS/Atom poller with ETag/Last-Modified caching, deduplication, and per-feed fault isolation. |
-| `revolut_x_trader/news/analyzer.py` | Event clustering, corroboration gate, official auto-confirm, asset mapping, "already reacted" check, and two-tier Ollama integration. |
+| `revolut_x_trader/news/sources.py` | 27 live-verified primary & media sources (Fed, ECB, SEC, CFTC, BLS, BEA, BIS, World Bank JSON API, European Commission, BoE, BoJ, Reuters, AP, BBC, CNBC, FT, Bloomberg, CoinDesk, The Block, Cointelegraph, Ethereum Foundation, Rekt News). |
+| `revolut_x_trader/news/collector.py` | Async `httpx` RSS/Atom/JSON poller with HTTP 429 `Retry-After` cooldowns, fallback URLs, ETag/Last-Modified caching, retraction/correction flags, and fault isolation. |
+| `revolut_x_trader/news/analyzer.py` | Event clustering, syndicated wire-origin deduplication, lifecycle state tracking (`DETECTED`/`VERIFYING`/`CONFIRMED`/`RETRACTED`), revision increments, ATR-relative reaction check, and resilient Ollama TTL client. |
+| `revolut_x_trader/engine/macro_ai.py` | `PAPER_NEWS_MACRO_V1` two-tier AI macro & geopolitical investment committee (`qwen2.5:1.5b` triage → `gemma4:12b` 6-role review), raw evidence input, citation validation, scenario probability sum=100% check, deterministic net EV gate, and fail-closed `NO_TRADE`. |
+| `revolut_x_trader/engine/dual_paper.py` | Simultaneous isolated EUR ledgers (`PAPER_LARGE` €10,000 & `PAPER_SMALL` €500) sharing event-driven theses with freshness/bid-ask gates, correlated-event cluster caps, exact entry+exit fee & FX PnL accounting, and continuous thesis-driven position management. |
+| `revolut_x_trader/engine/session_runner.py` | Persistent 7-day forward paper session runner with restart recovery and read-only `multi_pair_scan` browser job queueing. |
+| `revolut_x_trader/evaluation/event_backtester.py` | Zero-look-ahead historical event-driven backtester (returns `evaluable: False` when suitable timestamped news is absent). |
 | `revolut_x_trader/market/indicators.py` | Pure NumPy/Python EMA(20/50/200), RSI(14), MACD(12/26/9), ATR(14), momentum, volatility, S&R levels, order-book imbalance, correlations. |
 | `revolut_x_trader/market/data_feed.py` | Browser snapshot reader + cached read-only public OHLCV warm-up (Kraken public candles strictly for indicator history, never execution). |
 | `revolut_x_trader/engine/decision.py` | Combines verified news + technical confirmation + liquidity into full `TradeProposal` objects. |
@@ -48,7 +52,7 @@ This guide gives an independent AI reviewer (or human engineer) full context on 
 | `revolut_x_trader/dashboard/templates/index.html` | Single-page 6-panel dashboard with Emergency STOP button. |
 | `revolut_x_trader/cli.py`, `run_bot.py`, `run_dashboard.py` | CLI and dashboard entry points. |
 | `tests/test_*.py` | Automated unit/integration tests + `tests/fixtures/revolut_x_fixtures.json` covering lifecycle, reconciliation, spot SELL, concurrency, parsers, HTTP 429, Ollama recovery, conflicts, paper partial fills, walk-forward backtest, and dashboard locks. |
-| `.github/workflows/ci.yml` | GitHub Actions CI running `compileall`, `ruff`, `mypy`, forbidden `webview_browser` API check, and `pytest`. |
+| `.github/workflows/ci.yml` | GitHub Actions CI running `compileall`, `ruff`, **gating `mypy`**, forbidden `webview_browser` API check, and `pytest`. |
 
 ---
 

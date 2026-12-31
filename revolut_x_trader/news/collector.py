@@ -73,7 +73,11 @@ def detect_origin_attribution(title: str, summary: str, url: str, source_name: s
 
 
 def is_correction_headline(title: str) -> bool:
-    return bool(re.match(r"^(correction|corrected|update\s*\d*|revised|retract)", (title or "").strip(), re.IGNORECASE))
+    return bool(re.match(r"^(correction|corrected|update\s*\d*|revised)", (title or "").strip(), re.IGNORECASE))
+
+
+def is_retraction_headline(title: str) -> bool:
+    return bool(re.match(r"^(retract|retracted|retraction|withdrawn|kills?\s+story|false\s+report)", (title or "").strip(), re.IGNORECASE))
 
 
 def parse_retry_after_seconds(header_value: Optional[str], default_seconds: float) -> float:
@@ -149,6 +153,51 @@ def parse_feed_xml(xml_text: str, source: NewsFeedSource, max_items: int = 20) -
                 occurred_at=pub_iso,
                 origin_attribution=detect_origin_attribution(title, summary, link, source.name),
                 is_correction=is_correction_headline(title),
+                is_retraction=is_retraction_headline(title),
+                categories=list(source.categories),
+            )
+        )
+        if len(items) >= max_items:
+            break
+    return items
+
+
+def parse_worldbank_json(json_text: str, source: NewsFeedSource, max_items: int = 20) -> list[NewsItem]:
+    """Parse documented World Bank public JSON News API (search.worldbank.org/api/v2/news)."""
+    import json
+
+    items: list[NewsItem] = []
+    try:
+        data = json.loads(json_text)
+    except Exception:
+        return items
+    docs = data.get("documents", {})
+    if not isinstance(docs, dict):
+        return items
+    for doc_id, doc in docs.items():
+        if not isinstance(doc, dict) or doc_id == "facets":
+            continue
+        title = _clean_text(str(doc.get("title", {}).get("cdata!", "") if isinstance(doc.get("title"), dict) else doc.get("title", "")))
+        if not title:
+            continue
+        summary = _clean_text(str(doc.get("descr", {}).get("cdata!", "") if isinstance(doc.get("descr"), dict) else doc.get("descr", "")))
+        link = str(doc.get("url") or source.url).strip()
+        pub_raw = str(doc.get("lnchdt") or doc.get("docdt") or "")
+        pub_iso = _parse_pub_date(pub_raw)
+        items.append(
+            NewsItem(
+                fingerprint=_fingerprint(link, title),
+                source_name=source.name,
+                source_tier=source.tier,  # type: ignore[arg-type]
+                reliability_weight=source.reliability_weight,
+                title=title,
+                summary=summary,
+                url=link,
+                published_at=pub_iso,
+                occurred_at=pub_iso,
+                origin_attribution="world bank",
+                is_correction=is_correction_headline(title),
+                is_retraction=is_retraction_headline(title),
                 categories=list(source.categories),
             )
         )
@@ -220,7 +269,10 @@ class NewsCollector:
             if resp.status_code >= 400:
                 return resp.status_code, [], f"http_{resp.status_code}", resp.headers.get("retry-after")
             self.db.set_http_cache(url, resp.headers.get("etag"), resp.headers.get("last-modified"))
-            parsed = parse_feed_xml(resp.text, source, max_items=self.config.news.max_items_per_feed)
+            if source.feed_format == "worldbank_json":
+                parsed = parse_worldbank_json(resp.text, source, max_items=self.config.news.max_items_per_feed)
+            else:
+                parsed = parse_feed_xml(resp.text, source, max_items=self.config.news.max_items_per_feed)
             return resp.status_code, parsed, None, None
         except Exception as exc:
             return 0, [], str(exc), None

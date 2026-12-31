@@ -162,13 +162,26 @@ class ExecutionRulesConfig(BaseModel):
     max_fill_fraction: float = 1.0
 
 
+class MacroEngineConfig(BaseModel):
+    min_net_ev_pct: float = 0.30
+    require_ai_reasoning: bool = True
+    max_snapshot_age_seconds: int = 120
+    require_bid_ask_for_paper_fill: bool = True
+    max_correlated_event_exposure_pct: float = 25.0
+    max_event_horizon_hours: int = 168
+    prompt_version: str = "macro_committee_v1"
+    min_ai_confidence: float = 0.50
+    min_source_reliability: float = 0.70
+
+
 class DualPaperConfig(BaseModel):
     enabled: bool = True
-    strategy_name: str = "PAPER_TREND_V1"
+    strategy_name: str = "PAPER_NEWS_MACRO_V1"
     session_days: int = 7
     base_currency: str = "EUR"
     pairs: list[str] = Field(default_factory=lambda: ["BTC-EUR", "ETH-EUR", "SOL-EUR", "XRP-EUR"])
     reports_dir: str = "data/reports/daily"
+    macro_engine: MacroEngineConfig = Field(default_factory=MacroEngineConfig)
     accounts: dict[str, PaperAccountConfig] = Field(
         default_factory=lambda: {
             "PAPER_LARGE": PaperAccountConfig(

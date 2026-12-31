@@ -184,54 +184,80 @@ class WalkForwardBacktester:
         equity_curve: list[float] = [cash]
         regime_pnl: dict[str, float] = {"BULLISH": 0.0, "BEARISH": 0.0, "SIDEWAYS": 0.0}
 
+        # Pending entry/exit signal decided at bar i executes at bar i+1 OPEN (eliminates look-ahead bias!)
+        pending_entry: Optional[tuple[float, float, str]] = None
+        pending_exit: bool = False
+        entry_fee_paid: float = 0.0
+
         for i in range(split_idx, len(candles)):
-            window = candles[max(0, i - 100): i + 1]
+            # 260-bar sliding window ensures EMA200 can actually be calculated
+            window = candles[max(0, i - 259): i + 1]
             bar = candles[i]
+
+            # Execute any pending order from PREVIOUS bar at THIS bar's open price
+            if pending_exit and qty > 0:
+                exit_px = bar.open * (1.0 - cost_rate)
+                exit_fee = qty * bar.open * (self.fee_bps / 10000.0)
+                gross = qty * exit_px
+                pnl = (exit_px - entry_price) * qty - entry_fee_paid - exit_fee
+                cash += gross - exit_fee
+                total_fees += exit_fee
+                trades.append({"pnl": pnl, "regime": entry_regime, "entry": entry_price, "exit": exit_px})
+                regime_pnl[entry_regime] = regime_pnl.get(entry_regime, 0.0) + pnl
+                qty = 0.0
+                entry_fee_paid = 0.0
+                pending_exit = False
+            elif pending_entry is not None and qty == 0:
+                sl_dist, tp_dist, reg = pending_entry
+                buy_px = bar.open * (1.0 + cost_rate)
+                spend = cash * 0.95
+                if spend > 10.0:
+                    entry_fee_paid = spend * (self.fee_bps / 10000.0)
+                    qty = (spend - entry_fee_paid) / buy_px
+                    cash -= spend
+                    entry_price = buy_px
+                    stop_loss = buy_px - sl_dist
+                    take_profit = buy_px + tp_dist
+                    entry_regime = reg
+                    total_fees += entry_fee_paid
+                pending_entry = None
+
             ta = analyze_technicals(bar.pair, window, rsi_oversold=rsi_os, rsi_overbought=rsi_ob)
             regime = "BULLISH" if ta.trend_score >= 0.35 else ("BEARISH" if ta.trend_score <= -0.35 else "SIDEWAYS")
 
-            # Manage open long position (exit on SL, TP, or bearish confirmation)
+            # Check intrabar stop-loss / take-profit or schedule exit for next bar open
             if qty > 0:
                 exit_raw = None
                 if bar.low <= stop_loss:
                     exit_raw = stop_loss
                 elif bar.high >= take_profit:
                     exit_raw = take_profit
-                elif ta.trend == "BEARISH" and not ta.conflicts:
-                    exit_raw = bar.close
                 if exit_raw is not None:
                     exit_px = exit_raw * (1.0 - cost_rate)
-                    fee = qty * exit_raw * (self.fee_bps / 10000.0)
+                    exit_fee = qty * exit_raw * (self.fee_bps / 10000.0)
                     gross = qty * exit_px
-                    pnl = (exit_px - entry_price) * qty
-                    cash += gross
-                    total_fees += fee
+                    pnl = (exit_px - entry_price) * qty - entry_fee_paid - exit_fee
+                    cash += gross - exit_fee
+                    total_fees += exit_fee
                     trades.append({"pnl": pnl, "regime": entry_regime, "entry": entry_price, "exit": exit_px})
                     regime_pnl[entry_regime] = regime_pnl.get(entry_regime, 0.0) + pnl
                     qty = 0.0
-
-            # Enter long-only when trend-following confirmed with zero conflicts
+                    entry_fee_paid = 0.0
+                elif ta.trend == "BEARISH" and not ta.conflicts:
+                    pending_exit = True
             elif ta.technical_confirmed and ta.trend == "BULLISH" and not ta.conflicts:
                 atr_val = ta.atr_14 if ta.atr_14 and ta.atr_14 > 0 else bar.close * 0.015
-                buy_px = bar.close * (1.0 + cost_rate)
-                spend = cash * 0.95
-                if spend > 10.0:
-                    qty = spend / buy_px
-                    fee = spend * (self.fee_bps / 10000.0)
-                    cash -= spend
-                    entry_price = buy_px
-                    stop_loss = buy_px - atr_val * sl_mult
-                    take_profit = buy_px + atr_val * tp_mult
-                    entry_regime = regime
-                    total_fees += fee
+                pending_entry = (atr_val * sl_mult, atr_val * tp_mult, regime)
 
             equity_curve.append(cash + qty * bar.close)
 
         # Mark-to-market close any residual position at final bar for consistent evaluation
         if qty > 0:
             last_px = candles[-1].close * (1.0 - cost_rate)
-            pnl = (last_px - entry_price) * qty
-            cash += qty * last_px
+            exit_fee = qty * candles[-1].close * (self.fee_bps / 10000.0)
+            pnl = (last_px - entry_price) * qty - entry_fee_paid - exit_fee
+            cash += qty * last_px - exit_fee
+            total_fees += exit_fee
             trades.append({"pnl": pnl, "regime": entry_regime, "entry": entry_price, "exit": last_px})
             regime_pnl[entry_regime] = regime_pnl.get(entry_regime, 0.0) + pnl
             equity_curve[-1] = cash

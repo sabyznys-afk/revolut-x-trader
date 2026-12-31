@@ -78,7 +78,7 @@ news:
 market:
   candle_cache_ttl_seconds: 300
   candle_interval_minutes: 60
-  candle_history_limit: 220
+  candle_history_limit: 260
   allow_public_ohlcv_warmup: true # Strictly read-only historical candles for EMA/RSI/MACD warm-up
   min_candles_for_full_indicators: 50
 
@@ -115,11 +115,11 @@ dashboard:
   auto_refresh_seconds: 15
 
 # PHASE 3: DUAL PAPER PORTFOLIO EXPERIMENT (PAPER_LARGE + PAPER_SMALL)
-# Both accounts run the exact same PAPER_TREND_V1 strategy on real-time Revolut X observations.
+# Both accounts run the exact same PAPER_NEWS_MACRO_V1 strategy on real-time Revolut X observations.
 # Zero real orders; independent ledgers, balances, risk limits, and reports in EUR.
 dual_paper:
   enabled: true
-  strategy_name: "PAPER_TREND_V1"
+  strategy_name: "PAPER_NEWS_MACRO_V1"
   session_days: 7
   base_currency: "EUR"
   pairs:
@@ -128,6 +128,16 @@ dual_paper:
     - SOL-EUR
     - XRP-EUR
   reports_dir: "data/reports/daily"
+  macro_engine:
+    min_net_ev_pct: 0.30
+    require_ai_reasoning: true
+    max_snapshot_age_seconds: 120
+    require_bid_ask_for_paper_fill: true
+    max_correlated_event_exposure_pct: 25.0
+    max_event_horizon_hours: 168
+    prompt_version: "macro_committee_v1"
+    min_ai_confidence: 0.50
+    min_source_reliability: 0.70
   accounts:
     PAPER_LARGE:
       account_id: "PAPER_LARGE"

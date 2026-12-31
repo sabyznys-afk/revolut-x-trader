@@ -1,33 +1,32 @@
-"""Phase 3: Dual Paper Portfolio Engine (`PAPER_LARGE` €10,000 + `PAPER_SMALL` €500).
+"""Phase 3.2: Dual Paper Portfolio Engine (`PAPER_NEWS_MACRO_V1`).
 
-Both accounts run the exact same strategy (`PAPER_TREND_V1`) on the exact same
-real-time Revolut X market observations, news intelligence, and signal timestamps,
-while executing in completely isolated EUR-denominated ledgers with strictly
-proportional account-specific risk limits.
+Primary decisions are driven by the AI Macro & Geopolitical Event Committee (`MacroEventEngine`).
+Technical indicators (EMA, RSI, MACD, ATR) are strictly SECONDARY context (volatility,
+spread, priced-in check, protective stop-loss) — NEVER required to align for an event thesis.
 
-HARD GUARANTEES:
-- NEVER transfers balances, trade sizes, or positions between accounts.
-- NEVER weakens risk limits or fabricates fills for the €500 account.
-- NEVER assumes EUR == USD (1:1) or invents FX rates.
-- NEVER submits real orders or unlocks LIVE mode.
-- Resetting one account requires matching confirmation ID and never touches the other.
+Both isolated EUR portfolios (`PAPER_LARGE` €10,000 + `PAPER_SMALL` €500) receive the exact
+same verified event analyses, investment theses, signals, and timestamps, while executing
+independently with strictly proportional risk limits, realistic bid/ask fills, entry+exit
+fee & FX accounting, and stale/incomplete snapshot blocking.
 """
 
 import hashlib
 import json
-import math
-from decimal import Decimal, ROUND_DOWN
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal, ROUND_DOWN
 from typing import Any, Optional
 
 from revolut_x_trader.config import AppConfig, PaperAccountConfig
 from revolut_x_trader.engine.decision import TradingDecisionEngine
+from revolut_x_trader.engine.macro_ai import MacroEventEngine
 from revolut_x_trader.market.data_feed import MarketDataFeed
 from revolut_x_trader.market.fx import FxRateService, decompose_pnl_eur, quote_to_eur
 from revolut_x_trader.market.indicators import analyze_technicals, compute_correlations
 from revolut_x_trader.models import (
     FxRate,
+    InvestmentThesis,
     MarketSnapshot,
+    NewsEvent,
     PaperAccountOrder,
     PaperAccountPosition,
     PaperAccountRecord,
@@ -68,8 +67,44 @@ def _make_account_idem_key(account_id: str, signal_id: str, pair: str, side: str
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
 
 
+def _parse_iso(ts: str) -> datetime:
+    dt = datetime.fromisoformat(ts.replace("Z", "+00:00"))
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def _validate_snapshot_for_entry(
+    snapshot: Optional[MarketSnapshot],
+    max_age_seconds: int,
+    require_bid_ask: bool,
+) -> tuple[bool, Optional[str], str]:
+    """Validate snapshot freshness & bid/ask completeness before any simulated entry.
+
+    Returns (ok, decision_code, reason).
+    """
+    if snapshot is None or snapshot.last_price <= 0:
+        return False, "SKIPPED_INCOMPLETE_SNAPSHOT", "Missing market snapshot or invalid last_price."
+    try:
+        age_sec = (datetime.now(timezone.utc) - _parse_iso(snapshot.timestamp)).total_seconds()
+    except Exception:
+        return False, "SKIPPED_STALE_SNAPSHOT", "Unparseable snapshot timestamp."
+    if age_sec > max_age_seconds:
+        return False, "SKIPPED_STALE_SNAPSHOT", f"Browser snapshot is stale ({age_sec:.1f}s > {max_age_seconds}s max)."
+    if require_bid_ask:
+        if not snapshot.best_bid or not snapshot.best_ask or snapshot.best_bid <= 0 or snapshot.best_ask <= 0:
+            return False, "SKIPPED_INCOMPLETE_SNAPSHOT", "Snapshot missing bid/ask quotes required for realistic paper fill."
+        if snapshot.best_ask < snapshot.best_bid:
+            return False, "SKIPPED_INCOMPLETE_SNAPSHOT", "Snapshot has crossed/invalid bid/ask quotes."
+    return True, None, ""
+
+
 class DualPaperEngine:
-    def __init__(self, config: AppConfig, db: Database, fx_service: Optional[FxRateService] = None):
+    def __init__(
+        self,
+        config: AppConfig,
+        db: Database,
+        fx_service: Optional[FxRateService] = None,
+        macro_engine: Optional[MacroEventEngine] = None,
+    ):
         self.config = config
         self.db = db
         self.fx = fx_service or FxRateService(config, db)
@@ -77,6 +112,7 @@ class DualPaperEngine:
         self.news_collector = NewsCollector(config, db)
         self.news_analyzer = NewsAnalyzer(config, db)
         self.decision_engine = TradingDecisionEngine(config)
+        self.macro_engine = macro_engine or MacroEventEngine(config, db, ollama_client=self.news_analyzer.ollama)
         self.ensure_initialized()
 
     def ensure_initialized(self) -> tuple[PaperSessionRecord, dict[str, PaperAccountRecord]]:
@@ -90,7 +126,7 @@ class DualPaperEngine:
                 started_at=now.isoformat(),
                 ends_at=(now + timedelta(days=dp.session_days)).isoformat(),
                 status="ACTIVE",
-                notes="Simultaneous 7-day forward paper test: PAPER_LARGE (€10,000) vs PAPER_SMALL (€500).",
+                notes="Simultaneous 7-day forward event-driven paper test (PAPER_NEWS_MACRO_V1): PAPER_LARGE (€10,000) vs PAPER_SMALL (€500).",
             )
             self.db.save_paper_session(session)
 
@@ -153,7 +189,6 @@ class DualPaperEngine:
         snapshots: dict[str, Optional[MarketSnapshot]],
         fx_rate: Optional[FxRate],
     ) -> tuple[float, float, float, bool]:
-        """Returns (invested_eur, unrealized_pnl_eur, unrealized_fx_pnl_eur, all_fx_available)."""
         positions = self.db.list_paper_positions(account_id)
         invested_eur = 0.0
         unrealized_total = 0.0
@@ -215,20 +250,27 @@ class DualPaperEngine:
         if close_qty <= 1e-12:
             return None
 
+        frac_closed = close_qty / max(1e-12, pos.quantity_base)
+        alloc_entry_fee = round(pos.entry_fee_eur * frac_closed, 4)
+        alloc_entry_fx_cost = round(pos.entry_fx_cost_eur * frac_closed, 4)
+
         slip_factor = rules.slippage_bps / 10000.0
         fill_q = exit_price_quote * (1.0 - slip_factor)
         gross_q = close_qty * fill_q
-        net_eur, fx_cost_eur, _ = quote_to_eur(
+        net_eur, exit_fx_cost_eur, _ = quote_to_eur(
             gross_q, quote_ccy, fx_rate, fx_spread_bps=self.config.dual_paper.fx.fx_spread_bps, direction="TO_EUR"
         )
         if net_eur is None:
             return None
         exit_fx = fx_rate.rate if (quote_ccy == "USD" and fx_rate and fx_rate.available) else 1.0
         fx_src = fx_rate.source if (quote_ccy == "USD" and fx_rate) else "native_eur"
-        fee_eur = round(net_eur * (rules.taker_fee_bps / 10000.0), rules.fee_rounding_decimals)
-        proceeds_eur = net_eur - fee_eur
+        exit_fee_eur = round(net_eur * (rules.taker_fee_bps / 10000.0), rules.fee_rounding_decimals)
+        proceeds_eur = net_eur - exit_fee_eur
         exit_eur_per_unit = round(fill_q / exit_fx, 6) if quote_ccy == "USD" else round(fill_q, 6)
 
+        # EXACT round-trip net PnL including BOTH entry AND exit trading fees & FX costs!
+        total_rt_fees = round(alloc_entry_fee + exit_fee_eur, 4)
+        total_rt_fx_cost = round(alloc_entry_fx_cost + exit_fx_cost_eur, 4)
         decomp = decompose_pnl_eur(
             qty_base=close_qty,
             entry_price_quote=pos.avg_entry_price_quote,
@@ -236,8 +278,8 @@ class DualPaperEngine:
             quote_currency=quote_ccy,
             entry_eur_usd_rate=pos.entry_eur_usd_rate,
             exit_eur_usd_rate=exit_fx,
-            fee_eur=fee_eur,
-            fx_cost_eur=fx_cost_eur,
+            fee_eur=total_rt_fees,
+            fx_cost_eur=total_rt_fx_cost,
         )
         entry_basis_eur = pos.avg_entry_price_eur * close_qty
         pnl_pct = (decomp["net_pnl_eur"] / entry_basis_eur * 100.0) if entry_basis_eur > 0 else 0.0
@@ -248,6 +290,8 @@ class DualPaperEngine:
             account_id=account.account_id,
             session_id=account.session_id,
             signal_id=signal_id,
+            event_id=pos.event_id,
+            thesis_id=pos.thesis_id,
             idempotency_key=idem,
             strategy_name=self.config.dual_paper.strategy_name,
             pair=pos.pair,
@@ -261,8 +305,8 @@ class DualPaperEngine:
             fx_rate_used=exit_fx,
             fx_source=fx_src,
             notional_eur=round(net_eur, 4),
-            fee_eur=fee_eur,
-            fx_cost_eur=round(fx_cost_eur, 4),
+            fee_eur=exit_fee_eur,
+            fx_cost_eur=round(exit_fx_cost_eur, 4),
             slippage_bps=rules.slippage_bps,
             status="FILLED",
             reason=reason,
@@ -274,6 +318,8 @@ class DualPaperEngine:
             account_id=account.account_id,
             order_id=order.id,
             signal_id=signal_id,
+            event_id=pos.event_id,
+            thesis_id=pos.thesis_id,
             strategy_name=self.config.dual_paper.strategy_name,
             pair=pos.pair,
             quote_currency=quote_ccy,
@@ -287,8 +333,8 @@ class DualPaperEngine:
             exit_fx_rate=exit_fx,
             fx_source=fx_src,
             notional_eur=round(net_eur, 4),
-            fee_eur=fee_eur,
-            fx_cost_eur=round(fx_cost_eur, 4),
+            fee_eur=total_rt_fees,
+            fx_cost_eur=total_rt_fx_cost,
             total_pnl_eur=decomp["net_pnl_eur"],
             crypto_pnl_eur=decomp["crypto_pnl_eur"],
             fx_pnl_eur=decomp["fx_pnl_eur"],
@@ -301,13 +347,15 @@ class DualPaperEngine:
         self.db.save_paper_trade(trade)
 
         pos.quantity_base = round(max(0.0, pos.quantity_base - close_qty), 8)
+        pos.entry_fee_eur = round(max(0.0, pos.entry_fee_eur - alloc_entry_fee), 4)
+        pos.entry_fx_cost_eur = round(max(0.0, pos.entry_fx_cost_eur - alloc_entry_fx_cost), 4)
         pos.cost_basis_eur = round(max(0.0, pos.avg_entry_price_eur * pos.quantity_base), 4)
         pos.updated_at = now
         self.db.upsert_paper_position(pos)
 
         account.cash_eur = round(account.cash_eur + proceeds_eur, 4)
-        account.total_fees_eur = round(account.total_fees_eur + fee_eur, 4)
-        account.total_fx_costs_eur = round(account.total_fx_costs_eur + fx_cost_eur, 4)
+        account.total_fees_eur = round(account.total_fees_eur + exit_fee_eur, 4)
+        account.total_fx_costs_eur = round(account.total_fx_costs_eur + exit_fx_cost_eur, 4)
         account.realized_pnl_eur = round(account.realized_pnl_eur + decomp["net_pnl_eur"], 4)
         account.crypto_pnl_eur = round(account.crypto_pnl_eur + decomp["crypto_pnl_eur"], 4)
         account.fx_pnl_eur = round(account.fx_pnl_eur + decomp["fx_pnl_eur"], 4)
@@ -319,22 +367,91 @@ class DualPaperEngine:
                 account_id=account.account_id,
                 session_id=account.session_id,
                 signal_id=signal_id,
+                event_id=pos.event_id,
+                thesis_id=pos.thesis_id,
                 strategy_name=self.config.dual_paper.strategy_name,
                 pair=pos.pair,
                 side="SELL",
                 decision="EXECUTED",
                 intended_allocation_eur=round(entry_basis_eur, 2),
                 executable_allocation_eur=round(net_eur, 2),
-                estimated_fee_eur=fee_eur,
-                estimated_round_trip_cost_eur=round(fee_eur + fx_cost_eur, 4),
+                estimated_fee_eur=total_rt_fees,
+                estimated_round_trip_cost_eur=round(total_rt_fees + total_rt_fx_cost, 4),
                 remaining_cash_eur=account.cash_eur,
                 risk_eur=0.0,
                 fx_rate_used=exit_fx,
                 fx_source=fx_src,
-                reason=f"SELL closed ({reason}): net PnL €{decomp['net_pnl_eur']:+.2f} (crypto €{decomp['crypto_pnl_eur']:+.2f}, FX €{decomp['fx_pnl_eur']:+.2f}).",
+                reason=f"SELL closed ({reason}): net PnL €{decomp['net_pnl_eur']:+.2f} incl. entry+exit fees €{total_rt_fees:.4f} (crypto €{decomp['crypto_pnl_eur']:+.2f}, FX €{decomp['fx_pnl_eur']:+.2f}).",
             )
         )
         return trade
+
+    def manage_open_positions(
+        self,
+        account_id: str,
+        snapshots: dict[str, Optional[MarketSnapshot]],
+        news_events: list[NewsEvent],
+        fx_rate: Optional[FxRate],
+    ) -> list[dict[str, Any]]:
+        """Event-driven thesis monitoring (runs EVERY cycle even when zero new entry signals fire)."""
+        acct = self.db.get_paper_account(account_id)
+        if not acct:
+            return []
+        exits: list[dict[str, Any]] = []
+        now = datetime.now(timezone.utc)
+
+        for pos in self.db.list_paper_positions(account_id):
+            snap = snapshots.get(pos.pair)
+            if not snap or snap.last_price <= 0:
+                continue
+            asset = _pair_base_asset(pos.pair)
+            exit_reason: Optional[str] = None
+
+            # 1. Protective stop-loss safety mechanism
+            if pos.stop_loss_quote and snap.last_price <= pos.stop_loss_quote:
+                exit_reason = "STOP_LOSS_HIT"
+            # 2. Original event retracted
+            elif pos.event_id and any(e.id == pos.event_id and e.retracted for e in news_events):
+                exit_reason = "THESIS_EVENT_RETRACTED"
+            # 3. Original thesis invalidated externally
+            elif pos.thesis_id:
+                th = self.db.get_investment_thesis(pos.thesis_id)
+                if th and th.status == "INVALIDATED":
+                    exit_reason = "THESIS_INVALIDATED"
+            # 4. Contradictory confirmed high-impact event affecting this asset
+            if exit_reason is None:
+                contradict = next(
+                    (
+                        e for e in news_events
+                        if e.confirmed
+                        and not e.retracted
+                        and e.expected_impact == "HIGH"
+                        and e.sentiment == "BEARISH"
+                        and asset in e.affected_assets
+                        and e.id != pos.event_id
+                    ),
+                    None,
+                )
+                if contradict is not None:
+                    exit_reason = f"CONTRADICTORY_EVENT:{contradict.id}"
+            # 5. Expected event horizon elapsed
+            if exit_reason is None and pos.thesis_expires_at:
+                try:
+                    if now >= _parse_iso(pos.thesis_expires_at):
+                        exit_reason = "THESIS_HORIZON_EXPIRED"
+                except Exception:
+                    pass
+            # 6. Target reached
+            if exit_reason is None and pos.take_profit_quote and snap.last_price >= pos.take_profit_quote:
+                exit_reason = "TAKE_PROFIT_HIT"
+
+            if exit_reason:
+                bid_q = snap.best_bid if (snap.best_bid and snap.best_bid > 0) else snap.last_price
+                trd = self._close_position(acct, pos, bid_q, fx_rate, reason=exit_reason)
+                if trd:
+                    exits.append(trd.model_dump())
+                    acct = self.db.get_paper_account(account_id) or acct
+        return exits
 
     def evaluate_account_for_signal(
         self,
@@ -343,17 +460,46 @@ class DualPaperEngine:
         snapshot: MarketSnapshot,
         fx_rate: Optional[FxRate],
         fill_fraction: Optional[float] = None,
+        thesis: Optional[InvestmentThesis] = None,
+        enforce_snapshot_validation: bool = True,
     ) -> tuple[PaperDecisionRecord, Optional[PaperAccountOrder], Optional[PaperAccountTrade]]:
-        """Independently size, validate, and execute (or skip) a shared signal for one account."""
+        """Independently validate snapshot, FX, correlated exposure, size & execute (or skip) for one account."""
         account = self.db.get_paper_account(account_id)
         if account is None:
             raise KeyError(f"Paper account not found: {account_id}")
         acfg = self._acct_cfg(account_id)
         rules = self.config.dual_paper.execution_rules
+        mcfg = self.config.dual_paper.macro_engine
         pair = proposal.pair.upper()
         quote_ccy = _pair_quote_currency(pair)
         base_asset = _pair_base_asset(pair)
         step = rules.qty_steps.get(base_asset, 0.0001)
+        event_id = thesis.event_id if thesis else (proposal.supporting_news_ids[0] if proposal.supporting_news_ids else None)
+        thesis_id = thesis.id if thesis else None
+
+        # Defect #4 & #5: Validate snapshot freshness & bid/ask completeness before entry
+        if enforce_snapshot_validation and proposal.side == "BUY":
+            snap_ok, snap_code, snap_reason = _validate_snapshot_for_entry(
+                snapshot,
+                max_age_seconds=mcfg.max_snapshot_age_seconds,
+                require_bid_ask=mcfg.require_bid_ask_for_paper_fill,
+            )
+            if not snap_ok:
+                dec = PaperDecisionRecord(
+                    account_id=account_id,
+                    session_id=account.session_id,
+                    signal_id=proposal.id,
+                    event_id=event_id,
+                    thesis_id=thesis_id,
+                    strategy_name=self.config.dual_paper.strategy_name,
+                    pair=pair,
+                    side=proposal.side,
+                    decision=snap_code or "SKIPPED_INCOMPLETE_SNAPSHOT",  # type: ignore[arg-type]
+                    remaining_cash_eur=account.cash_eur,
+                    reason=snap_reason,
+                )
+                self.db.save_paper_decision(dec)
+                return dec, None, None
 
         # Require verified FX rate for USD-quoted pairs
         if quote_ccy == "USD" and (fx_rate is None or not fx_rate.available or fx_rate.rate <= 0):
@@ -361,6 +507,8 @@ class DualPaperEngine:
                 account_id=account_id,
                 session_id=account.session_id,
                 signal_id=proposal.id,
+                event_id=event_id,
+                thesis_id=thesis_id,
                 strategy_name=self.config.dual_paper.strategy_name,
                 pair=pair,
                 side=proposal.side,
@@ -378,7 +526,6 @@ class DualPaperEngine:
         invested_eur = sum(p.quantity_base * p.current_price_eur for p in positions)
         equity_eur = max(0.0, account.cash_eur + invested_eur)
 
-        # Handle SELL signal on existing long position only (no short selling)
         if proposal.side == "SELL":
             existing = next((p for p in positions if p.pair == pair), None)
             if not existing or existing.quantity_base <= 1e-12:
@@ -386,6 +533,8 @@ class DualPaperEngine:
                     account_id=account_id,
                     session_id=account.session_id,
                     signal_id=proposal.id,
+                    event_id=event_id,
+                    thesis_id=thesis_id,
                     strategy_name=self.config.dual_paper.strategy_name,
                     pair=pair,
                     side="SELL",
@@ -397,27 +546,18 @@ class DualPaperEngine:
                 return dec, None, None
             bid_q = snapshot.best_bid if (snapshot.best_bid and snapshot.best_bid > 0) else snapshot.last_price
             trd = self._close_position(account, existing, bid_q, fx_rate, reason=proposal.reason, signal_id=proposal.id)
-            dec_list = self.db.list_paper_decisions(account_id, limit=1)
-            return dec_list[0], None, trd
+            return self.db.list_paper_decisions(account_id, limit=1)[0], None, trd
 
-        # --- BUY signal validation & independent proportional sizing ---
         # Daily realized loss gate (2% of account equity)
         utc_day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
         daily_pnl = self.db.get_paper_daily_realized_pnl_eur(account_id, utc_day)
         max_daily_loss_eur = equity_eur * (acfg.max_daily_loss_pct / 100.0)
         if daily_pnl <= -abs(max_daily_loss_eur):
             dec = PaperDecisionRecord(
-                account_id=account_id,
-                session_id=account.session_id,
-                signal_id=proposal.id,
-                strategy_name=self.config.dual_paper.strategy_name,
-                pair=pair,
-                side="BUY",
-                decision="SKIPPED_RISK_LIMIT",
-                remaining_cash_eur=account.cash_eur,
-                risk_eur=round(max_daily_loss_eur, 2),
-                fx_rate_used=fx_used,
-                fx_source=fx_src,
+                account_id=account_id, session_id=account.session_id, signal_id=proposal.id,
+                event_id=event_id, thesis_id=thesis_id, strategy_name=self.config.dual_paper.strategy_name,
+                pair=pair, side="BUY", decision="SKIPPED_RISK_LIMIT", remaining_cash_eur=account.cash_eur,
+                risk_eur=round(max_daily_loss_eur, 2), fx_rate_used=fx_used, fx_source=fx_src,
                 reason=f"Daily loss limit reached (€{daily_pnl:.2f} <= -€{max_daily_loss_eur:.2f}).",
             )
             self.db.save_paper_decision(dec)
@@ -427,22 +567,13 @@ class DualPaperEngine:
         last_ord_ts = self.db.get_last_paper_order_time(account_id, pair)
         if last_ord_ts:
             try:
-                last_dt = datetime.fromisoformat(last_ord_ts.replace("Z", "+00:00"))
-                if last_dt.tzinfo is None:
-                    last_dt = last_dt.replace(tzinfo=timezone.utc)
-                elapsed = (datetime.now(timezone.utc) - last_dt).total_seconds()
+                elapsed = (datetime.now(timezone.utc) - _parse_iso(last_ord_ts)).total_seconds()
                 if elapsed < rules.cooldown_seconds:
                     dec = PaperDecisionRecord(
-                        account_id=account_id,
-                        session_id=account.session_id,
-                        signal_id=proposal.id,
-                        strategy_name=self.config.dual_paper.strategy_name,
-                        pair=pair,
-                        side="BUY",
-                        decision="SKIPPED_COOLDOWN",
-                        remaining_cash_eur=account.cash_eur,
-                        fx_rate_used=fx_used,
-                        fx_source=fx_src,
+                        account_id=account_id, session_id=account.session_id, signal_id=proposal.id,
+                        event_id=event_id, thesis_id=thesis_id, strategy_name=self.config.dual_paper.strategy_name,
+                        pair=pair, side="BUY", decision="SKIPPED_COOLDOWN", remaining_cash_eur=account.cash_eur,
+                        fx_rate_used=fx_used, fx_source=fx_src,
                         reason=f"Account pair cooldown active ({int(elapsed)}s < {rules.cooldown_seconds}s).",
                     )
                     self.db.save_paper_decision(dec)
@@ -453,41 +584,46 @@ class DualPaperEngine:
         # Spread check
         if snapshot.spread_pct is not None and snapshot.spread_pct > rules.max_spread_pct:
             dec = PaperDecisionRecord(
-                account_id=account_id,
-                session_id=account.session_id,
-                signal_id=proposal.id,
-                strategy_name=self.config.dual_paper.strategy_name,
-                pair=pair,
-                side="BUY",
-                decision="SKIPPED_SPREAD",
-                remaining_cash_eur=account.cash_eur,
-                fx_rate_used=fx_used,
-                fx_source=fx_src,
+                account_id=account_id, session_id=account.session_id, signal_id=proposal.id,
+                event_id=event_id, thesis_id=thesis_id, strategy_name=self.config.dual_paper.strategy_name,
+                pair=pair, side="BUY", decision="SKIPPED_SPREAD", remaining_cash_eur=account.cash_eur,
+                fx_rate_used=fx_used, fx_source=fx_src,
                 reason=f"Spread {snapshot.spread_pct:.3f}% exceeds limit {rules.max_spread_pct:.3f}%.",
             )
             self.db.save_paper_decision(dec)
             return dec, None, None
 
-        # Max concurrent positions (3)
+        # Max concurrent positions
         existing_pos = next((p for p in positions if p.pair == pair), None)
         if not existing_pos and len(positions) >= acfg.max_concurrent_positions:
             dec = PaperDecisionRecord(
-                account_id=account_id,
-                session_id=account.session_id,
-                signal_id=proposal.id,
-                strategy_name=self.config.dual_paper.strategy_name,
-                pair=pair,
-                side="BUY",
-                decision="SKIPPED_RISK_LIMIT",
-                remaining_cash_eur=account.cash_eur,
-                fx_rate_used=fx_used,
-                fx_source=fx_src,
+                account_id=account_id, session_id=account.session_id, signal_id=proposal.id,
+                event_id=event_id, thesis_id=thesis_id, strategy_name=self.config.dual_paper.strategy_name,
+                pair=pair, side="BUY", decision="SKIPPED_RISK_LIMIT", remaining_cash_eur=account.cash_eur,
+                fx_rate_used=fx_used, fx_source=fx_src,
                 reason=f"Max concurrent positions reached ({len(positions)}/{acfg.max_concurrent_positions}).",
             )
             self.db.save_paper_decision(dec)
             return dec, None, None
 
-        # Proportional risk sizing in EUR
+        # Correlated macro-event cluster exposure cap
+        cluster = thesis.correlated_event_cluster if thesis else event_id
+        correlated_eur = sum(
+            p.quantity_base * p.current_price_eur for p in positions
+            if cluster and p.correlated_event_cluster == cluster
+        )
+        max_corr_eur = equity_eur * (mcfg.max_correlated_event_exposure_pct / 100.0)
+        remaining_corr_cap = max(0.0, max_corr_eur - correlated_eur) if cluster else equity_eur
+        if cluster and remaining_corr_cap < rules.min_order_eur:
+            dec = PaperDecisionRecord(
+                account_id=account_id, session_id=account.session_id, signal_id=proposal.id,
+                event_id=event_id, thesis_id=thesis_id, strategy_name=self.config.dual_paper.strategy_name,
+                pair=pair, side="BUY", decision="SKIPPED_CORRELATED_EXPOSURE", remaining_cash_eur=account.cash_eur,
+                reason=f"Correlated event cluster '{cluster}' already at €{correlated_eur:.2f} / €{max_corr_eur:.2f}.",
+            )
+            self.db.save_paper_decision(dec)
+            return dec, None, None
+
         target_risk_eur = equity_eur * (acfg.target_risk_per_trade_pct / 100.0)
         max_pos_eur = equity_eur * (acfg.max_position_pct / 100.0)
         already_in_pair_eur = (existing_pos.quantity_base * existing_pos.current_price_eur) if existing_pos else 0.0
@@ -497,19 +633,14 @@ class DualPaperEngine:
 
         ask_q = snapshot.best_ask if (snapshot.best_ask and snapshot.best_ask > 0) else snapshot.last_price
         fill_q = ask_q * (1.0 + rules.slippage_bps / 10000.0)
-        entry_eur_raw, fx_cost_per_unit_check, _ = quote_to_eur(
+        entry_eur_raw, _, _ = quote_to_eur(
             fill_q, quote_ccy, fx_rate, fx_spread_bps=self.config.dual_paper.fx.fx_spread_bps, direction="BUY_USD_COST"
         )
         if entry_eur_raw is None or entry_eur_raw <= 0:
             dec = PaperDecisionRecord(
-                account_id=account_id,
-                session_id=account.session_id,
-                signal_id=proposal.id,
-                strategy_name=self.config.dual_paper.strategy_name,
-                pair=pair,
-                side="BUY",
-                decision="SKIPPED_FX_UNAVAILABLE",
-                remaining_cash_eur=account.cash_eur,
+                account_id=account_id, session_id=account.session_id, signal_id=proposal.id,
+                event_id=event_id, thesis_id=thesis_id, strategy_name=self.config.dual_paper.strategy_name,
+                pair=pair, side="BUY", decision="SKIPPED_FX_UNAVAILABLE", remaining_cash_eur=account.cash_eur,
                 reason="FX conversion failed.",
             )
             self.db.save_paper_decision(dec)
@@ -520,14 +651,12 @@ class DualPaperEngine:
             stop_dist_pct = 0.015
 
         intended_alloc_eur = target_risk_eur / stop_dist_pct
-        max_allowed_eur = min(intended_alloc_eur, remaining_pair_cap_eur, remaining_exp_cap_eur, account.cash_eur * 0.995)
+        max_allowed_eur = min(intended_alloc_eur, remaining_pair_cap_eur, remaining_exp_cap_eur, remaining_corr_cap, account.cash_eur * 0.995)
 
-        # Round base quantity down to exchange precision step
         raw_qty = max_allowed_eur / entry_eur_raw
         exec_qty = _floor_to_step(raw_qty, step)
         exec_alloc_eur = exec_qty * entry_eur_raw
 
-        # Round-trip estimated cost (entry fee + exit fee + FX spread + slip + book spread)
         fee_rate = rules.taker_fee_bps / 10000.0
         fx_rate_cost = (self.config.dual_paper.fx.fx_spread_bps / 10000.0) if quote_ccy == "USD" else 0.0
         spread_cost_rate = ((snapshot.spread_pct or 0.04) / 100.0)
@@ -535,9 +664,7 @@ class DualPaperEngine:
         est_round_trip_cost_eur = round(exec_alloc_eur * (2 * fee_rate + fx_rate_cost + spread_cost_rate), rules.fee_rounding_decimals)
         est_risk_eur = round(exec_alloc_eur * stop_dist_pct + est_round_trip_cost_eur, 4)
 
-        # Check minimum order size & small-capital viability
         if exec_alloc_eur < rules.min_order_eur:
-            # Determine whether min viable order violates risk budget or cash
             min_qty = _floor_to_step((rules.min_order_eur / entry_eur_raw) + step, step)
             min_alloc_eur = min_qty * entry_eur_raw
             min_risk_eur = min_alloc_eur * stop_dist_pct
@@ -545,57 +672,32 @@ class DualPaperEngine:
                 min_risk_eur > target_risk_eur or min_alloc_eur > account.cash_eur or min_alloc_eur > remaining_pair_cap_eur
             ) else "SKIPPED_MIN_ORDER"
             dec = PaperDecisionRecord(
-                account_id=account_id,
-                session_id=account.session_id,
-                signal_id=proposal.id,
-                strategy_name=self.config.dual_paper.strategy_name,
-                pair=pair,
-                side="BUY",
-                decision=reason_code,  # type: ignore[arg-type]
-                intended_allocation_eur=round(intended_alloc_eur, 2),
-                executable_allocation_eur=round(exec_alloc_eur, 2),
-                estimated_fee_eur=est_entry_fee_eur,
-                estimated_round_trip_cost_eur=est_round_trip_cost_eur,
-                remaining_cash_eur=round(account.cash_eur, 2),
-                risk_eur=round(est_risk_eur, 2),
-                fx_rate_used=fx_used,
-                fx_source=fx_src,
-                reason=(
-                    f"Executable €{exec_alloc_eur:.2f} below min order €{rules.min_order_eur:.2f} "
-                    f"(target risk €{target_risk_eur:.2f}, max position cap €{remaining_pair_cap_eur:.2f}, "
-                    f"cash €{account.cash_eur:.2f})."
-                ),
+                account_id=account_id, session_id=account.session_id, signal_id=proposal.id,
+                event_id=event_id, thesis_id=thesis_id, strategy_name=self.config.dual_paper.strategy_name,
+                pair=pair, side="BUY", decision=reason_code,  # type: ignore[arg-type]
+                intended_allocation_eur=round(intended_alloc_eur, 2), executable_allocation_eur=round(exec_alloc_eur, 2),
+                estimated_fee_eur=est_entry_fee_eur, estimated_round_trip_cost_eur=est_round_trip_cost_eur,
+                remaining_cash_eur=round(account.cash_eur, 2), risk_eur=round(est_risk_eur, 2),
+                fx_rate_used=fx_used, fx_source=fx_src,
+                reason=f"Executable €{exec_alloc_eur:.2f} below min order €{rules.min_order_eur:.2f} (target risk €{target_risk_eur:.2f}, cash €{account.cash_eur:.2f}).",
             )
             self.db.save_paper_decision(dec)
             return dec, None, None
 
-        # Check cost-to-risk viability (important for €500 account!)
         if target_risk_eur > 0 and (est_round_trip_cost_eur / target_risk_eur) > rules.max_cost_to_risk_ratio:
             dec = PaperDecisionRecord(
-                account_id=account_id,
-                session_id=account.session_id,
-                signal_id=proposal.id,
-                strategy_name=self.config.dual_paper.strategy_name,
-                pair=pair,
-                side="BUY",
-                decision="SKIPPED_UNECONOMICAL_FEES",
-                intended_allocation_eur=round(intended_alloc_eur, 2),
-                executable_allocation_eur=round(exec_alloc_eur, 2),
-                estimated_fee_eur=est_entry_fee_eur,
-                estimated_round_trip_cost_eur=est_round_trip_cost_eur,
-                remaining_cash_eur=round(account.cash_eur, 2),
-                risk_eur=round(est_risk_eur, 2),
-                fx_rate_used=fx_used,
-                fx_source=fx_src,
-                reason=(
-                    f"Round-trip costs €{est_round_trip_cost_eur:.4f} exceed "
-                    f"{rules.max_cost_to_risk_ratio * 100:.0f}% of target risk €{target_risk_eur:.2f}."
-                ),
+                account_id=account_id, session_id=account.session_id, signal_id=proposal.id,
+                event_id=event_id, thesis_id=thesis_id, strategy_name=self.config.dual_paper.strategy_name,
+                pair=pair, side="BUY", decision="SKIPPED_UNECONOMICAL_FEES",
+                intended_allocation_eur=round(intended_alloc_eur, 2), executable_allocation_eur=round(exec_alloc_eur, 2),
+                estimated_fee_eur=est_entry_fee_eur, estimated_round_trip_cost_eur=est_round_trip_cost_eur,
+                remaining_cash_eur=round(account.cash_eur, 2), risk_eur=round(est_risk_eur, 2),
+                fx_rate_used=fx_used, fx_source=fx_src,
+                reason=f"Round-trip costs €{est_round_trip_cost_eur:.4f} exceed {rules.max_cost_to_risk_ratio * 100:.0f}% of target risk €{target_risk_eur:.2f}.",
             )
             self.db.save_paper_decision(dec)
             return dec, None, None
 
-        # Apply partial fill if requested / configured
         frac = max(0.05, min(1.0, float(fill_fraction if fill_fraction is not None else rules.max_fill_fraction)))
         filled_qty = _floor_to_step(exec_qty * frac, step)
         if filled_qty <= 0:
@@ -612,21 +714,13 @@ class DualPaperEngine:
 
         if total_debit_eur > account.cash_eur:
             dec = PaperDecisionRecord(
-                account_id=account_id,
-                session_id=account.session_id,
-                signal_id=proposal.id,
-                strategy_name=self.config.dual_paper.strategy_name,
-                pair=pair,
-                side="BUY",
-                decision="SKIPPED_INSUFFICIENT_CAPITAL",
-                intended_allocation_eur=round(intended_alloc_eur, 2),
-                executable_allocation_eur=round(total_debit_eur, 2),
-                estimated_fee_eur=fee_eur,
-                estimated_round_trip_cost_eur=est_round_trip_cost_eur,
-                remaining_cash_eur=round(account.cash_eur, 2),
-                risk_eur=round(est_risk_eur, 2),
-                fx_rate_used=fx_used,
-                fx_source=fx_src,
+                account_id=account_id, session_id=account.session_id, signal_id=proposal.id,
+                event_id=event_id, thesis_id=thesis_id, strategy_name=self.config.dual_paper.strategy_name,
+                pair=pair, side="BUY", decision="SKIPPED_INSUFFICIENT_CAPITAL",
+                intended_allocation_eur=round(intended_alloc_eur, 2), executable_allocation_eur=round(total_debit_eur, 2),
+                estimated_fee_eur=fee_eur, estimated_round_trip_cost_eur=est_round_trip_cost_eur,
+                remaining_cash_eur=round(account.cash_eur, 2), risk_eur=round(est_risk_eur, 2),
+                fx_rate_used=fx_used, fx_source=fx_src,
                 reason=f"Insufficient cash: need €{total_debit_eur:.2f}, available €{account.cash_eur:.2f}.",
             )
             self.db.save_paper_decision(dec)
@@ -637,39 +731,20 @@ class DualPaperEngine:
         unit_eur = round(notional_eur / filled_qty, 6)
 
         order = PaperAccountOrder(
-            account_id=account_id,
-            session_id=account.session_id,
-            signal_id=proposal.id,
-            idempotency_key=idem,
-            strategy_name=self.config.dual_paper.strategy_name,
-            pair=pair,
-            quote_currency=quote_ccy,
-            side="BUY",
-            order_type="market",
-            requested_qty_base=exec_qty,
-            executed_qty_base=filled_qty,
-            price_quote=round(fill_q, 6),
-            price_eur=unit_eur,
-            fx_rate_used=fx_used,
-            fx_source=fx_src,
-            notional_eur=round(notional_eur, 4),
-            fee_eur=fee_eur,
-            fx_cost_eur=round(fx_cost_eur, 4),
-            slippage_bps=rules.slippage_bps,
-            status="PARTIALLY_FILLED" if is_partial else "FILLED",
-            reason=proposal.reason,
-            created_at=now,
+            account_id=account_id, session_id=account.session_id, signal_id=proposal.id,
+            event_id=event_id, thesis_id=thesis_id, idempotency_key=idem,
+            strategy_name=self.config.dual_paper.strategy_name, pair=pair, quote_currency=quote_ccy,
+            side="BUY", order_type="market", requested_qty_base=exec_qty, executed_qty_base=filled_qty,
+            price_quote=round(fill_q, 6), price_eur=unit_eur, fx_rate_used=fx_used, fx_source=fx_src,
+            notional_eur=round(notional_eur, 4), fee_eur=fee_eur, fx_cost_eur=round(fx_cost_eur, 4),
+            slippage_bps=rules.slippage_bps, status="PARTIALLY_FILLED" if is_partial else "FILLED",
+            reason=proposal.reason, created_at=now,
         )
         if not self.db.save_paper_order_atomic(order):
             dec = PaperDecisionRecord(
-                account_id=account_id,
-                session_id=account.session_id,
-                signal_id=proposal.id,
-                strategy_name=self.config.dual_paper.strategy_name,
-                pair=pair,
-                side="BUY",
-                decision="SKIPPED_COOLDOWN",
-                remaining_cash_eur=round(account.cash_eur, 2),
+                account_id=account_id, session_id=account.session_id, signal_id=proposal.id,
+                event_id=event_id, thesis_id=thesis_id, strategy_name=self.config.dual_paper.strategy_name,
+                pair=pair, side="BUY", decision="SKIPPED_COOLDOWN", remaining_cash_eur=round(account.cash_eur, 2),
                 reason="Duplicate order idempotency key already executed for this account.",
             )
             self.db.save_paper_decision(dec)
@@ -680,59 +755,44 @@ class DualPaperEngine:
             new_avg_q = ((existing_pos.avg_entry_price_quote * existing_pos.quantity_base) + (fill_q * filled_qty)) / new_qty
             new_avg_eur = ((existing_pos.avg_entry_price_eur * existing_pos.quantity_base) + notional_eur) / new_qty
             pos = PaperAccountPosition(
-                account_id=account_id,
-                pair=pair,
-                quote_currency=quote_ccy,
-                quantity_base=round(new_qty, 8),
-                avg_entry_price_quote=round(new_avg_q, 6),
-                avg_entry_price_eur=round(new_avg_eur, 6),
-                entry_eur_usd_rate=fx_used,
-                current_price_quote=round(fill_q, 6),
-                current_price_eur=unit_eur,
+                account_id=account_id, pair=pair, quote_currency=quote_ccy, quantity_base=round(new_qty, 8),
+                avg_entry_price_quote=round(new_avg_q, 6), avg_entry_price_eur=round(new_avg_eur, 6),
+                entry_eur_usd_rate=fx_used, current_price_quote=round(fill_q, 6), current_price_eur=unit_eur,
                 cost_basis_eur=round(new_qty * new_avg_eur, 4),
-                stop_loss_quote=proposal.stop_loss,
-                take_profit_quote=proposal.expected_target,
-                opened_at=existing_pos.opened_at,
-                updated_at=now,
+                entry_fee_eur=round(existing_pos.entry_fee_eur + fee_eur, 4),
+                entry_fx_cost_eur=round(existing_pos.entry_fx_cost_eur + fx_cost_eur, 4),
+                event_id=event_id or existing_pos.event_id,
+                thesis_id=thesis_id or existing_pos.thesis_id,
+                thesis_expires_at=(thesis.expires_at if thesis else existing_pos.thesis_expires_at),
+                correlated_event_cluster=cluster or existing_pos.correlated_event_cluster,
+                stop_loss_quote=proposal.stop_loss, take_profit_quote=proposal.expected_target,
+                opened_at=existing_pos.opened_at, updated_at=now,
             )
         else:
             pos = PaperAccountPosition(
-                account_id=account_id,
-                pair=pair,
-                quote_currency=quote_ccy,
-                quantity_base=filled_qty,
-                avg_entry_price_quote=round(fill_q, 6),
-                avg_entry_price_eur=unit_eur,
-                entry_eur_usd_rate=fx_used,
-                current_price_quote=round(fill_q, 6),
-                current_price_eur=unit_eur,
+                account_id=account_id, pair=pair, quote_currency=quote_ccy, quantity_base=filled_qty,
+                avg_entry_price_quote=round(fill_q, 6), avg_entry_price_eur=unit_eur,
+                entry_eur_usd_rate=fx_used, current_price_quote=round(fill_q, 6), current_price_eur=unit_eur,
                 cost_basis_eur=round(notional_eur, 4),
-                stop_loss_quote=proposal.stop_loss,
-                take_profit_quote=proposal.expected_target,
-                opened_at=now,
-                updated_at=now,
+                entry_fee_eur=fee_eur,
+                entry_fx_cost_eur=round(fx_cost_eur, 4),
+                event_id=event_id,
+                thesis_id=thesis_id,
+                thesis_expires_at=thesis.expires_at if thesis else None,
+                correlated_event_cluster=cluster,
+                stop_loss_quote=proposal.stop_loss, take_profit_quote=proposal.expected_target,
+                opened_at=now, updated_at=now,
             )
         self.db.upsert_paper_position(pos)
 
         trade = PaperAccountTrade(
-            account_id=account_id,
-            order_id=order.id,
-            signal_id=proposal.id,
-            strategy_name=self.config.dual_paper.strategy_name,
-            pair=pair,
-            quote_currency=quote_ccy,
-            side="BUY",
-            quantity_base=filled_qty,
-            entry_price_quote=round(fill_q, 6),
-            entry_price_eur=unit_eur,
-            entry_fx_rate=fx_used,
-            fx_source=fx_src,
-            notional_eur=round(notional_eur, 4),
-            fee_eur=fee_eur,
-            fx_cost_eur=round(fx_cost_eur, 4),
-            status="OPEN",
-            opened_at=now,
-            reason=proposal.reason,
+            account_id=account_id, order_id=order.id, signal_id=proposal.id,
+            event_id=event_id, thesis_id=thesis_id,
+            strategy_name=self.config.dual_paper.strategy_name, pair=pair, quote_currency=quote_ccy,
+            side="BUY", quantity_base=filled_qty, entry_price_quote=round(fill_q, 6),
+            entry_price_eur=unit_eur, entry_fx_rate=fx_used, fx_source=fx_src,
+            notional_eur=round(notional_eur, 4), fee_eur=fee_eur, fx_cost_eur=round(fx_cost_eur, 4),
+            status="OPEN", opened_at=now, reason=proposal.reason,
         )
         self.db.save_paper_trade(trade)
 
@@ -743,22 +803,14 @@ class DualPaperEngine:
         self.db.save_paper_account(account)
 
         dec = PaperDecisionRecord(
-            account_id=account_id,
-            session_id=account.session_id,
-            signal_id=proposal.id,
-            strategy_name=self.config.dual_paper.strategy_name,
-            pair=pair,
-            side="BUY",
-            decision="PARTIALLY_EXECUTED" if is_partial else "EXECUTED",
-            intended_allocation_eur=round(intended_alloc_eur, 2),
-            executable_allocation_eur=round(notional_eur, 2),
-            estimated_fee_eur=fee_eur,
-            estimated_round_trip_cost_eur=est_round_trip_cost_eur,
-            remaining_cash_eur=account.cash_eur,
-            risk_eur=round(est_risk_eur, 2),
-            fx_rate_used=fx_used,
-            fx_source=fx_src,
-            reason=f"Executed {filled_qty} {base_asset} (~€{notional_eur:.2f}) at €{unit_eur:.4f} (fee €{fee_eur:.4f}).",
+            account_id=account_id, session_id=account.session_id, signal_id=proposal.id,
+            event_id=event_id, thesis_id=thesis_id, strategy_name=self.config.dual_paper.strategy_name,
+            pair=pair, side="BUY", decision="PARTIALLY_EXECUTED" if is_partial else "EXECUTED",
+            intended_allocation_eur=round(intended_alloc_eur, 2), executable_allocation_eur=round(notional_eur, 2),
+            estimated_fee_eur=fee_eur, estimated_round_trip_cost_eur=est_round_trip_cost_eur,
+            remaining_cash_eur=account.cash_eur, risk_eur=round(est_risk_eur, 2),
+            fx_rate_used=fx_used, fx_source=fx_src,
+            reason=f"Executed {filled_qty} {base_asset} (~€{notional_eur:.2f}) at €{unit_eur:.4f} (entry fee €{fee_eur:.4f}).",
         )
         self.db.save_paper_decision(dec)
         return dec, order, trade
@@ -799,15 +851,15 @@ class DualPaperEngine:
     def run_shared_cycle(
         self,
         skip_news_fetch: bool = False,
-        use_ai: bool = False,
+        use_ai: bool = True,
         pairs: Optional[list[str]] = None,
     ) -> dict[str, Any]:
-        """Run one shared PAPER_TREND_V1 cycle applied simultaneously to PAPER_LARGE and PAPER_SMALL."""
+        """Run one shared PAPER_NEWS_MACRO_V1 cycle across BOTH PAPER_LARGE and PAPER_SMALL."""
         session, accounts = self.ensure_initialized()
         target_pairs = [p.upper() for p in (pairs or self.config.dual_paper.pairs)]
         fx_rate = self.fx.get_eur_usd_rate()
 
-        # 1. Shared market observations & indicators (identical for both portfolios)
+        # 1. Secondary market context & Revolut X browser observations
         candles_by_pair: dict[str, list] = {}
         snapshots: dict[str, Optional[MarketSnapshot]] = {}
         technicals: dict[str, TechnicalAnalysis] = {}
@@ -821,20 +873,18 @@ class DualPaperEngine:
             if len(candles) >= 2 and candles[-2].close > 0:
                 recent_returns[pair] = ((candles[-1].close - candles[-2].close) / candles[-2].close) * 100.0
             technicals[pair] = analyze_technicals(
-                pair,
-                candles,
-                snapshot=snap,
+                pair, candles, snapshot=snap,
                 rsi_oversold=self.config.strategy.rsi_oversold,
                 rsi_overbought=self.config.strategy.rsi_overbought,
             )
 
         correlations = compute_correlations(candles_by_pair)
 
-        # 2. Shared news intelligence
+        # 2. Primary driver: Global macro, geopolitical & crypto event intelligence
         if not skip_news_fetch:
             raw_items, _ = self.news_collector.collect_all()
             news_events = self.news_analyzer.analyze_items(
-                raw_items, recent_returns_pct=recent_returns, candles_by_pair=candles_by_pair, use_ai=use_ai
+                raw_items, recent_returns_pct=recent_returns, candles_by_pair=candles_by_pair, use_ai=False
             )
         else:
             news_events = self.db.list_news_events(limit=50)
@@ -843,82 +893,68 @@ class DualPaperEngine:
         self.db.set_state("latest_outlook_json", outlook.model_dump_json())
         self.db.set_state("latest_technicals_json", json.dumps({p: ta.model_dump() for p, ta in technicals.items()}))
 
-        # 3. Check stop-loss / take-profit exits independently per account
-        exits_by_acct: dict[str, list[dict[str, Any]]] = {aid: [] for aid in accounts}
+        # 3. Continuous thesis-driven position management on BOTH accounts (even with zero new entries!)
+        exits_by_acct: dict[str, list[dict[str, Any]]] = {}
         for aid in accounts:
-            acct = self.db.get_paper_account(aid)
-            if not acct:
-                continue
-            for pos in self.db.list_paper_positions(aid):
-                snap = snapshots.get(pos.pair)
-                if not snap or snap.last_price <= 0:
+            exits_by_acct[aid] = self.manage_open_positions(aid, snapshots, news_events, fx_rate)
+
+        # 4. Run AI Macro & Geopolitical Investment Committee on verified material events
+        analyses_out: list[dict[str, Any]] = []
+        theses_out: list[dict[str, Any]] = []
+        shared_pairs: list[tuple[InvestmentThesis, TradeProposal]] = []
+
+        if use_ai:
+            confirmed_events = [e for e in news_events if e.confirmed and not e.retracted]
+            for ev in confirmed_events[:6]:
+                material, _ = self.macro_engine.triage_materiality(ev)
+                if not material:
                     continue
-                exit_reason = None
-                if pos.stop_loss_quote and snap.last_price <= pos.stop_loss_quote:
-                    exit_reason = "STOP_LOSS_HIT"
-                elif pos.take_profit_quote and snap.last_price >= pos.take_profit_quote:
-                    exit_reason = "TAKE_PROFIT_HIT"
-                if exit_reason:
-                    bid_q = snap.best_bid if (snap.best_bid and snap.best_bid > 0) else snap.last_price
-                    trd = self._close_position(acct, pos, bid_q, fx_rate, reason=exit_reason)
-                    if trd:
-                        exits_by_acct[aid].append(trd.model_dump())
+                rt_cost_pct = (2 * self.config.dual_paper.execution_rules.taker_fee_bps + self.config.dual_paper.execution_rules.slippage_bps) / 100.0 + 0.04
+                analysis, thesis = self.macro_engine.analyze_and_decide(
+                    ev, snapshots, technicals, round_trip_cost_pct=rt_cost_pct, preferred_quote="EUR"
+                )
+                analyses_out.append(analysis.model_dump())
+                theses_out.append(thesis.model_dump())
+                if thesis.status == "ACTIVE" and thesis.pair:
+                    snap = snapshots.get(thesis.pair)
+                    if snap is not None:
+                        prop = self.macro_engine.thesis_to_proposal(thesis, snap, technicals.get(thesis.pair))
+                        if prop is not None:
+                            self.db.save_signal(prop)
+                            shared_pairs.append((thesis, prop))
 
-        # 4. Generate shared signals ONCE (identical strategy, timestamp, and entry price for both accounts)
-        shared_signals: list[TradeProposal] = []
-        for pair in target_pairs:
-            ta = technicals[pair]
-            snap = snapshots[pair]
-            if snap is None or snap.last_price <= 0:
-                continue
-            prop = self.decision_engine.evaluate_pair(
-                pair=pair,
-                mode="PAPER",
-                ta=ta,
-                snapshot=snap,
-                news_events=news_events,
-                equity_usd=10000.0,  # Reference only; each account sizes independently below
-            )
-            if prop:
-                prop.strategy_version = self.config.dual_paper.strategy_name
-                self.db.save_signal(prop)
-                shared_signals.append(prop)
-
-        # 5. Execute or skip identically-timed shared signals independently per account
+        # 5. Execute or skip identically-timed shared macro theses independently per account
         decisions_by_acct: dict[str, list[dict[str, Any]]] = {aid: [] for aid in accounts}
-        if shared_signals:
-            for prop in shared_signals:
+        if shared_pairs:
+            for thesis, prop in shared_pairs:
                 snap = snapshots[prop.pair]
                 assert snap is not None
                 for aid in accounts:
-                    dec, _, _ = self.evaluate_account_for_signal(aid, prop, snap, fx_rate)
+                    dec, _, _ = self.evaluate_account_for_signal(aid, prop, snap, fx_rate, thesis=thesis)
                     decisions_by_acct[aid].append(dec.model_dump())
         else:
-            # Always persist decisions even when no trade fires
             for aid in accounts:
                 acct = self.db.get_paper_account(aid)
                 if acct:
-                    conflict_pairs = [f"{p}:{','.join(t.conflicts)}" for p, t in technicals.items() if t.conflicts]
+                    reason = (
+                        "AI reasoning model unavailable or no material verified event passed committee EV/verification gates (fail-closed NO_TRADE)."
+                        if use_ai
+                        else "AI committee skipped (--no-ai); monitoring existing positions only."
+                    )
                     dec = PaperDecisionRecord(
-                        account_id=aid,
-                        session_id=acct.session_id,
+                        account_id=aid, session_id=acct.session_id,
                         strategy_name=self.config.dual_paper.strategy_name,
-                        pair="ALL",
-                        side="NONE",
-                        decision="SKIPPED_CONFLICT" if conflict_pairs else "NO_SIGNAL",
+                        pair="ALL", side="NONE",
+                        decision="SKIPPED_AI_UNAVAILABLE" if (use_ai and any(not a.get("ai_available") for a in analyses_out)) else "NO_TRADE",
                         remaining_cash_eur=acct.cash_eur,
                         fx_rate_used=fx_rate.rate if fx_rate.available else None,
                         fx_source=fx_rate.source,
-                        reason=(
-                            f"No trade proposed; active signal conflicts: {'; '.join(conflict_pairs)}"
-                            if conflict_pairs
-                            else "No pair met PAPER_TREND_V1 entry criteria this cycle."
-                        ),
+                        reason=reason,
                     )
                     self.db.save_paper_decision(dec)
                     decisions_by_acct[aid].append(dec.model_dump())
 
-        # 6. Update independent equity curves & write daily JSON reports
+        # 6. Update independent equity curves & write daily reports
         for aid in accounts:
             self._record_equity_snapshot(aid, snapshots, fx_rate)
 
@@ -929,8 +965,11 @@ class DualPaperEngine:
             "strategy_name": self.config.dual_paper.strategy_name,
             "fx_rate": fx_rate.model_dump(),
             "pairs_scanned": target_pairs,
-            "shared_signals_count": len(shared_signals),
-            "shared_signals": [s.model_dump() for s in shared_signals],
+            "events_analyzed": len(analyses_out),
+            "analyses": analyses_out,
+            "theses": theses_out,
+            "shared_signals_count": len(shared_pairs),
+            "shared_signals": [p.model_dump() for _, p in shared_pairs],
             "exits": exits_by_acct,
             "decisions": decisions_by_acct,
             "reports": reports,
@@ -951,7 +990,7 @@ class DualPaperEngine:
         unrealized_eur = round(sum(p.unrealized_pnl_eur for p in positions), 2)
         unrealized_fx_eur = round(sum(p.unrealized_fx_pnl_eur for p in positions), 2)
         equity_eur = round(acct.cash_eur + invested_eur, 2)
-        total_net_pnl_eur = round(acct.realized_pnl_eur + unrealized_eur, 2)
+        total_net_pnl_eur = round(equity_eur - acct.starting_capital_eur, 2)
         return_pct = round((equity_eur - acct.starting_capital_eur) / acct.starting_capital_eur * 100.0, 3) if acct.starting_capital_eur > 0 else 0.0
 
         closed_trades = [t for t in trades if t.status == "CLOSED"]

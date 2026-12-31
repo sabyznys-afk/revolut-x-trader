@@ -1,60 +1,55 @@
-# Revolut X Autonomous Native-Browser Trader
+# Revolut X Autonomous Macro & Geopolitical Event Trader (`PAPER_NEWS_MACRO_V1`)
 
-An autonomous cryptocurrency research, signal-generation, and browser-execution system designed to operate **directly through the Revolut X web interface** (`https://exchange.revolut.com`) using **Google Antigravity's native built-in browser** — with zero exchange execution APIs, zero separate browser instances, and local deterministic automation scripts to minimize AI credits.
+An AI-driven **macroeconomic, geopolitical, and global-events** trading intelligence system that observes and operates **directly through the Revolut X web interface** (`https://exchange.revolut.com`) inside **Google Antigravity's native built-in browser** (`webview_browser`) — with zero exchange execution APIs, zero separate browser instances, and strict fail-closed capital protections.
 
-## Key Design Guarantees
+## Strategic Hierarchy (`PAPER_NEWS_MACRO_V1`)
 
-- **Native browser execution only:** Compiles batched Playwright-locator scripts (`revolut_x_trader/browser/scripts.py`) compatible with Antigravity's `webview_browser` (no `page.evaluate`, no `window`/`document`, no fixed screen coordinates), including Limit price disambiguation, concatenated order-book parsing, and mid-session expiry detection.
-- **Full order lifecycle & reconciliation:** Persistent SQLite state machine (`PROPOSED -> RISK_APPROVED -> PREVIEW_PENDING -> PREVIEW_VALIDATED -> SUBMISSION_PENDING -> SUBMITTED -> OPEN/PARTIALLY_FILLED/FILLED/REJECTED/TIMEOUT_UNRECONCILED -> RECONCILED`), authoritative Revolut X `PortfolioReconciler` (suspends LIVE & preserves previous snapshots on missing/expired/drifted data), and distributed cycle locking.
-- **Long-only spot risk & realistic simulation:** Enforces unreserved base inventory on spot SELLs, atomic unique `idempotency_key` reservation, UTC daily PnL+fees loss limits, partial fills, resting limit orders, cancellation, and configurable slippage.
-- **Resilient news & Ollama intelligence:** HTTP `429` `Retry-After` + exponential backoff/jitter + cooldown + fallback URLs, independent wire-origin deduplication, ATR-relative market reaction evaluation, Ollama TTL availability recovery + persistent AI cache.
-- **Conflict-aware signals & walk-forward backtesting:** Separates trend-following, momentum, and mean-reversion with explicit conflict flags; `WalkForwardBacktester` gates strategy promotions out-of-sample with fees, spread, slippage, Sharpe, Sortino, profit factor, and drawdown.
-- **Phase 3 — Dual Paper Portfolio System (`PAPER_TREND_V1`):** Runs two strictly isolated EUR-denominated forward paper accounts simultaneously on live Revolut X EUR observations (`BTC-EUR`, `ETH-EUR`, `SOL-EUR`, `XRP-EUR`, confirmed live):
-  - `PAPER_LARGE` (€10,000 benchmark) and `PAPER_SMALL` (€500 limited-capital practicality test).
-  - Independent balances, positions, orders, trades, decisions, equity curves, cooldowns, daily losses, and confirmed single-account resets.
-  - Independent proportional risk limits (`0.5%` target risk/trade, `20%` max single position, `70%` max total exposure, `3` max concurrent positions, `2%` max daily realized loss, long-only spot, zero leverage).
-  - Timestamped independent EUR/USD FX conversion (`Kraken ZEURZUSD` → `Frankfurter/ECB` → `ECB XML`) with conservative FX spread and crypto vs. FX PnL decomposition (never assumes 1:1).
-- **Fail-closed safety locks:**
-  - Defaults to `RESEARCH` mode.
-  - `LIVE` mode is **disabled** until you explicitly set `live_trading.enabled: true`, `user_acknowledged_risks: true`, and all four `live_risk_limits` (`max_trade_amount_usd`, `max_daily_loss_usd`, `max_total_exposure_usd`, `max_open_positions`) in `config/trading_config.yaml`.
-  - Withdrawals and external transfers are permanently hard-blocked.
-  - UI drift detection halts LIVE trading immediately if verified Revolut X ARIA landmarks disappear.
-  - Emergency STOP (dashboard button, CLI, DB flag, and `data/EMERGENCY_STOP` sentinel file).
-  - Timeout reconciliation inspects Open orders & Order history before ever retrying.
+1. **Verified global events & breaking news** (27 live-validated primary & media feeds across Fed, ECB, SEC, CFTC, BLS, BEA, BIS, World Bank JSON API, European Commission, Bank of England, Bank of Japan, Reuters, AP, Bloomberg, FT, CNBC, BBC, CoinDesk, The Block, Cointelegraph, Ethereum Foundation, Rekt News).
+2. **Macroeconomic & geopolitical causal reasoning** (two-tier local Ollama: `qwen2.5:1.5b` triage → `gemma4:12b` 6-role investment committee: Macro Strategist, Geopolitical Analyst, Crypto Analyst, Market Analyst, Risk Analyst, Investment Committee).
+3. **Structured `EventAnalysis` & `InvestmentThesis`** (facts vs. interpretations vs. speculation vs. unknowns; explicit missing-consensus flag; Bull/Base/Bear scenarios strictly summing to 100%; deterministic net EV after fees, spread, slippage & FX; citation verification; counter-thesis & invalidation conditions).
+4. **Asset-specific impact mapping** (`BTC`, `ETH`, `SOL`, `XRP` evaluated independently — single best justified asset chosen; correlated-event cluster exposure capped).
+5. **Event lifecycle & continuous position management** (`DETECTED -> VERIFYING -> CONFIRMED -> ANALYZED -> ACTIVE_THESIS -> REACTION_MONITORING -> RESOLVED` + corrections, retractions, contradictory high-impact events, horizon expiry, protective stops).
+6. **Technical indicators strictly as secondary context** (liquidity, spread, volatility, ATR-relative priced-in check, protective stop distance — EMA/MACD alignment is **never** required to enter a verified event thesis).
+7. **Dual isolated EUR paper portfolios** (`PAPER_LARGE` €10,000 + `PAPER_SMALL` €500) receiving identical theses and timestamps while independently enforcing proportional risk limits, realistic bid/ask fills, freshness gates, exact entry+exit fee & FX accounting, and minimum order skipping.
 
-## Quick Start
+## Non-Negotiable Safety Locks
+
+- **Native browser only:** Compiled Playwright-locator scripts (`revolut_x_trader/browser/scripts.py`) contain zero `page.evaluate`, `window`, or `document` tokens.
+- **No fabricated data:** Missing reasoning model → safe `NO_TRADE` (`ai_available=False`). Missing EUR/USD FX rate → skips USD-quoted entries (never 1:1). Missing timestamped historical news → `EventDrivenBacktester` returns `evaluable: False`.
+- **Stale/incomplete snapshot blocking:** Entries require fresh browser timestamps and valid bid/ask quotes (`SKIPPED_STALE_SNAPSHOT`, `SKIPPED_INCOMPLETE_SNAPSHOT`).
+- **`LIVE` hard-locked OFF** (`mode: RESEARCH`, `live_trading.enabled: false`, `user_acknowledged_risks: false`, all four `live_risk_limits: null`), `allow_withdrawals: false` immutable, Emergency STOP active across CLI, dashboard, DB, and sentinel file.
+
+## Quick Start & 7-Day Paper Session Commands
 
 ```powershell
-# 1. Inspect system status & LIVE lock checklist
+# 1. Inspect system status, LIVE locks, and runner status
 python run_bot.py status
+python run_bot.py dual-paper-runner-status
 
-# 2. Generate a single batched multi-pair scan script for Antigravity's built-in browser
-python run_bot.py browser-script scan --pairs BTC-USD,ETH-USD,SOL-USD,XRP-USD
-
-# 3. Ingest JSON output produced by the Antigravity browser subagent
+# 2. Queue a read-only batched Revolut X browser observation scan
+python run_bot.py browser-script scan --pairs BTC-EUR,ETH-EUR,SOL-EUR,XRP-EUR
 python run_bot.py ingest-browser --job-id <bjob_id> --file <result.json>
 
-# 4. Run a RESEARCH or PAPER trading cycle
-python run_bot.py cycle --mode paper
-
-# 4b. Run Phase 3 simultaneous Dual Paper Portfolios (PAPER_LARGE €10,000 + PAPER_SMALL €500)
-python run_bot.py dual-paper-cycle --skip-news --no-ai
+# 3. Run one shared PAPER_NEWS_MACRO_V1 cycle or start the 7-day persistent runner (NO real orders)
+python run_bot.py dual-paper-cycle
+python run_bot.py dual-paper-daemon --interval 300
 python run_bot.py dual-paper-status
 python run_bot.py dual-paper-report
 
-# 5. Launch the local trading dashboard (http://127.0.0.1:8787)
-python run_dashboard.py
+# 4. Run zero-look-ahead event-driven historical evaluator
+python run_bot.py eval-events --quote EUR --hold-hours 24
 
-# 5b. Export sanitized read-only snapshot for GitHub Pages (https://sabyznys-afk.github.io/revolut-x-trader/)
+# 5. Launch local dashboard (http://127.0.0.1:8787) or export read-only GitHub Pages snapshot
+python run_dashboard.py
 python run_bot.py export-dashboard-pages
 
-# 6. Run automated tests
+# 6. Run full test suite
 pytest -v
 ```
 
 ## Documentation
 
-- [docs/AI_REVIEW_GUIDE.md](docs/AI_REVIEW_GUIDE.md) — Guide, repository map, non-negotiable constraints, and audit checklist for independent AI reviewers.
-- [docs/BROWSER_ARCHITECTURE.md](docs/BROWSER_ARCHITECTURE.md) — Verified Antigravity `webview_browser` capabilities, Revolut X ARIA selectors, session/MFA rules, and optional Chrome DevTools plugin note.
-- `config/trading_config.yaml` — Mode, risk limits, cache TTLs, pairs, and Ollama configuration.
-- `config/selectors_revolut_x.yaml` — Verified semantic selector registry and UI drift fingerprint list.
+- [docs/AI_REVIEW_GUIDE.md](docs/AI_REVIEW_GUIDE.md) — Architecture map, constraints, and audit checklist for independent AI reviewers.
+- [docs/BROWSER_ARCHITECTURE.md](docs/BROWSER_ARCHITECTURE.md) — Verified Antigravity `webview_browser` capabilities, live Revolut X ARIA selectors, and MFA rules.
+- `config/trading_config.yaml` — Mode, LIVE locks, `macro_engine` thresholds, dual-paper risk limits, and Ollama model settings.
+- `config/selectors_revolut_x.yaml` — Verified semantic selector registry and UI drift fingerprints.

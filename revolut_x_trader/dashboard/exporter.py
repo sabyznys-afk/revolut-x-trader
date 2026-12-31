@@ -2,7 +2,7 @@
 
 Writes:
 - docs/dashboard_data.json  (sanitized state; zero secrets, zero local filesystem paths)
-- docs/index.html           (standalone read-only Phase 3 Dual Paper & Trading Dashboard)
+- docs/index.html           (standalone read-only Phase 3.2 Macro & Geopolitical Event Dashboard)
 """
 
 import json
@@ -44,7 +44,7 @@ STATIC_HTML = r"""<!doctype html>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Revolut X Trader — Dual Paper Dashboard (Read-Only Snapshot)</title>
+  <title>Revolut X Macro & Geopolitical Event Trader (Read-Only Snapshot)</title>
   <style>
     :root {
       --bg: #0b0e14; --panel: #131924; --border: #253046; --text: #e6ecf5;
@@ -61,6 +61,8 @@ STATIC_HTML = r"""<!doctype html>
     .badge.warn { color: var(--amber); border-color: rgba(245,158,11,.5); }
     .badge.info { color: var(--blue); border-color: rgba(56,189,248,.45); }
     .badge.sim { color: var(--purple); border-color: rgba(167,139,250,.5); }
+    .fact-tag { color: var(--green); border-color: rgba(34,197,94,.45); }
+    .est-tag { color: var(--amber); border-color: rgba(245,158,11,.55); }
     main { display: grid; grid-template-columns: repeat(12, 1fr); gap: 12px; padding: 14px 20px 30px; max-width: 1440px; margin: 0 auto; }
     section { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; overflow: hidden; }
     .span-4 { grid-column: span 4; } .span-6 { grid-column: span 6; } .span-8 { grid-column: span 8; } .span-12 { grid-column: span 12; }
@@ -73,15 +75,19 @@ STATIC_HTML = r"""<!doctype html>
     .card { background: #0f1520; border: 1px solid var(--border); border-radius: 6px; padding: 8px 10px; }
     .card .lbl { color: var(--muted); font-size: 10px; text-transform: uppercase; }
     .card .val { font-size: 14px; font-weight: 700; margin-top: 2px; }
+    .thesis-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); gap: 10px; }
+    .role-row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+    .prob-bar { display: flex; height: 8px; border-radius: 4px; overflow: hidden; margin: 6px 0; background: #1d2638; }
+    .notice { background: rgba(245,158,11,.10); border: 1px solid rgba(245,158,11,.35); color: #fcd34d; padding: 6px 10px; border-radius: 6px; font-size: 11px; margin-bottom: 10px; }
     .muted { color: var(--muted); }
-    .scroll { max-height: 280px; overflow-y: auto; }
+    .scroll { max-height: 290px; overflow-y: auto; }
     a { color: var(--blue); text-decoration: none; }
     a:hover { text-decoration: underline; }
   </style>
 </head>
 <body>
   <header>
-    <div class="brand">REVOLUT X TRADER — Dual Paper & Trading Dashboard</div>
+    <div class="brand">REVOLUT X TRADER — AI Macro & Geopolitical Event System (PAPER_NEWS_MACRO_V1)</div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
       <span class="badge warn">READ-ONLY SNAPSHOT</span>
       <span id="modeBadge" class="badge info">MODE: --</span>
@@ -90,14 +96,36 @@ STATIC_HTML = r"""<!doctype html>
     </div>
   </header>
   <div class="banner">
-    <span><strong>GitHub Pages Read-Only View:</strong> Displays exported snapshot data from the local system. No trading, reset, or mode controls are exposed online. LIVE mode remains hard-locked OFF.</span>
+    <span><strong>GitHub Pages Read-Only View:</strong> Sanitized snapshot exported locally. No trading, reset, or LIVE controls exposed online.</span>
     <span id="exportedAt">Exported: --</span>
   </div>
 
   <main>
+    <section class="span-12" style="border-color: rgba(56,189,248,.45);">
+      <h2>
+        <span>1. Global Event Intelligence & Lifecycle Timeline <span class="badge fact-tag">VERIFIED FACTS / SOURCES</span></span>
+        <span class="muted" id="newsCount">0 events</span>
+      </h2>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>Event / Headline</th><th>Lifecycle & Rev</th><th>Verification / Reliability</th><th>Impact & Assets</th><th>Independent Origins</th><th>Event vs Published</th></tr></thead>
+          <tbody id="macroEventsTable"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="span-12" style="border-color: rgba(245,158,11,.45);">
+      <h2>
+        <span>2. AI Investment Analysis & 6-Role Committee <span class="badge est-tag">AI ESTIMATES — NOT GUARANTEED</span></span>
+        <span class="muted" id="thesisCount">0 theses</span>
+      </h2>
+      <div class="notice" id="macroDisclaimer">All scenario probabilities, return projections, and expected values are AI estimates, distinct from verified factual source text.</div>
+      <div class="thesis-grid" id="thesisCards"></div>
+    </section>
+
     <section class="span-12" style="border-color: rgba(167,139,250,.45);">
       <h2>
-        <span>Dual Paper Portfolios — PAPER_TREND_V1 (7-Day Forward Test)</span>
+        <span>3. Dual Paper Portfolios — PAPER_NEWS_MACRO_V1 (7-Day Forward Test)</span>
         <span class="muted" id="dpSession">--</span>
       </h2>
       <div class="kv" style="grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap:12px;">
@@ -108,28 +136,32 @@ STATIC_HTML = r"""<!doctype html>
         <thead><tr><th>Metric</th><th>PAPER LARGE (€10,000)</th><th>PAPER SMALL (€500)</th></tr></thead>
         <tbody id="dpCompareTable"></tbody>
       </table>
-      <div class="kv" style="grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap:12px; margin-top:10px;">
-        <div class="card"><div class="lbl">PAPER_LARGE Recent Decisions</div><div id="dpLargeActivity" class="muted" style="margin-top:4px;font-size:11px;"></div></div>
-        <div class="card"><div class="lbl">PAPER_SMALL Recent Decisions</div><div id="dpSmallActivity" class="muted" style="margin-top:4px;font-size:11px;"></div></div>
+    </section>
+
+    <section class="span-12">
+      <h2><span>4. AI Decision History</span><span class="muted" id="decisionCount">0</span></h2>
+      <div class="scroll">
+        <table>
+          <thead><tr><th>Time (UTC)</th><th>Account</th><th>Pair / Side</th><th>Decision</th><th>Event / Thesis</th><th>Alloc / Fees / Risk</th><th>Reasoning</th></tr></thead>
+          <tbody id="decisionHistoryTable"></tbody>
+        </table>
       </div>
     </section>
 
     <section class="span-4">
-      <h2><span>AI Outlook & Strategy Regime</span><span id="outlookRegime" class="badge">NEUTRAL</span></h2>
+      <h2><span>Secondary Technical Context</span><span id="outlookRegime" class="badge">NEUTRAL</span></h2>
       <div class="kv">
-        <div class="card"><div class="lbl">Confidence</div><div class="val" id="outlookConf">--</div></div>
         <div class="card"><div class="lbl">Ollama Status</div><div class="val" id="ollamaStatus">--</div></div>
+        <div class="card"><div class="lbl">AI Calls / Cache</div><div class="val" id="aiCalls">--</div></div>
       </div>
-      <p id="outlookSummary" class="muted" style="margin:6px 0 10px;"></p>
       <table>
-        <thead><tr><th>Pair</th><th>Trend / Mode</th><th>Score</th><th>RSI</th><th>Conflicts</th></tr></thead>
+        <thead><tr><th>Pair</th><th>Trend</th><th>RSI</th><th>ATR / Conflicts</th></tr></thead>
         <tbody id="techTable"></tbody>
       </table>
     </section>
 
     <section class="span-8">
-      <h2><span>Latest Revolut X Browser Market Observations</span><span id="driftBadge" class="badge ok">UI: OK</span></h2>
-      <div class="kv" id="systemKvs"></div>
+      <h2><span>Revolut X Browser Market Observations</span><span id="driftBadge" class="badge ok">UI: OK</span></h2>
       <table>
         <thead><tr><th>Pair</th><th>Last Price</th><th>Spread</th><th>24h</th><th>Bid/Ask Depth</th><th>Timestamp</th></tr></thead>
         <tbody id="snapshotTable"></tbody>
@@ -137,41 +169,11 @@ STATIC_HTML = r"""<!doctype html>
     </section>
 
     <section class="span-12">
-      <h2><span>Trading Signals</span><span class="muted" id="signalCount">0</span></h2>
-      <div class="scroll">
-        <table>
-          <thead><tr><th>Pair</th><th>Side</th><th>Type</th><th>Entry</th><th>Target</th><th>Stop</th><th>R:R</th><th>Conf</th><th>Status</th><th>Reason</th></tr></thead>
-          <tbody id="signalsTable"></tbody>
-        </table>
-      </div>
-    </section>
-
-    <section class="span-6">
-      <h2><span>Global News Intelligence</span><span class="muted" id="newsCount">0</span></h2>
-      <div class="scroll">
-        <table>
-          <thead><tr><th>Headline</th><th>Verify</th><th>Impact</th><th>Assets</th><th>Origins</th></tr></thead>
-          <tbody id="newsTable"></tbody>
-        </table>
-      </div>
-    </section>
-
-    <section class="span-6">
-      <h2><span>Legacy Orders & Trade History</span><span class="muted" id="orderCounts">--</span></h2>
-      <div class="scroll">
-        <table>
-          <thead><tr><th>Pair</th><th>Side</th><th>Badge</th><th>Qty / Filled</th><th>Price</th><th>Fees</th></tr></thead>
-          <tbody id="ordersTable"></tbody>
-        </table>
-      </div>
-    </section>
-
-    <section class="span-12">
       <h2><span>Safety Locks & Repository Links</span><span class="badge ok">WITHDRAWALS: HARD BLOCKED</span></h2>
       <div id="liveBlockers" class="muted"></div>
       <div class="muted" style="margin-top:8px;">
         Source: <a href="https://github.com/sabyznys-afk/revolut-x-trader" target="_blank" rel="noopener">github.com/sabyznys-afk/revolut-x-trader</a> ·
-        Refresh snapshot locally with <code>python run_bot.py export-dashboard-pages</code>.
+        Refresh locally with <code>python run_bot.py export-dashboard-pages</code>.
       </div>
     </section>
   </main>
@@ -192,16 +194,17 @@ function sparkSvg(curve, color) {
 
 function statusClass(label) {
   const s = String(label || '').toUpperCase();
-  if (s.includes('SIMULATED')) return 'sim';
-  if (s.includes('FILLED') && !s.includes('PARTIAL')) return 'ok';
-  if (s.includes('PARTIAL') || s.includes('OPEN') || s.includes('SUBMITTED')) return 'info';
-  if (s.includes('UNRECONCILED') || s.includes('REJECTED') || s.includes('BLOCKED')) return 'bad';
+  if (s.includes('SIMULATED') || s.includes('STRONG_BUY')) return 'sim';
+  if (s === 'EXECUTED' || s === 'CONFIRMED' || s === 'ACTIVE' || s === 'BUY') return 'ok';
+  if (s.includes('PARTIAL') || s.includes('OPEN') || s === 'ANALYZED' || s === 'ACTIVE_THESIS') return 'info';
+  if (s.includes('UNRECONCILED') || s.includes('REJECT') || s.includes('BLOCKED') || s.includes('RETRACT') || s.includes('EXIT')) return 'bad';
   return 'warn';
 }
 
 async function loadSnapshot() {
   const data = await fetch('./dashboard_data.json', {cache: 'no-store'}).then(r => r.json());
   const sys = data.system || {};
+  const macro = data.macro_intelligence || {};
   const dp = data.dual_paper || {};
   const fx = dp.fx_status || {};
   const sess = dp.session || {};
@@ -209,25 +212,56 @@ async function loadSnapshot() {
 
   document.getElementById('exportedAt').textContent = 'Exported: ' + String(data.exported_at || '').replace('T', ' ').slice(0, 19) + ' UTC';
   document.getElementById('modeBadge').textContent = 'MODE: ' + (sys.active_mode || 'RESEARCH');
-  const lb = document.getElementById('liveLockBadge');
-  lb.textContent = sys.live_can_activate ? 'LIVE: CONFIGURED' : 'LIVE: LOCKED';
-  lb.className = 'badge ' + (sys.live_can_activate ? 'warn' : 'bad');
-
+  document.getElementById('liveLockBadge').textContent = sys.live_can_activate ? 'LIVE: CONFIGURED' : 'LIVE: LOCKED';
   const fxb = document.getElementById('fxBadge');
   fxb.textContent = fx.available ? `EUR/USD ${fmt(fx.rate, 4)} (${fx.source})` : 'EUR/USD UNAVAILABLE';
   fxb.className = 'badge ' + (fx.available ? 'ok' : 'bad');
-  document.getElementById('dpSession').textContent = `Session ${sess.id || '--'} · ${String(sess.started_at||'').slice(0,10)} → ${String(sess.ends_at||'').slice(0,10)}`;
 
+  const evs = macro.events || (data.news && data.news.events) || [];
+  document.getElementById('newsCount').textContent = `${evs.length} events`;
+  document.getElementById('macroEventsTable').innerHTML = evs.map(e => {
+    const origins = (e.independent_origins && e.independent_origins.length ? e.independent_origins : e.corroborating_sources || []);
+    return `
+      <tr>
+        <td><b>${esc(e.headline)}</b><div class="muted" style="font-size:10px;">${esc(e.id)}</div></td>
+        <td><span class="badge ${statusClass(e.retracted ? 'RETRACTED' : e.lifecycle_state)}">${esc(e.retracted ? 'RETRACTED' : (e.lifecycle_state || 'DETECTED'))}</span> <span class="muted">rev ${e.revision||1}</span></td>
+        <td><span class="badge ${e.confirmed ? 'ok' : 'warn'}">${e.confirmed ? 'CONFIRMED' : 'UNVERIFIED'}</span> ${fmt(e.source_reliability,2)}</td>
+        <td><span class="badge ${e.expected_impact === 'HIGH' ? 'bad' : e.expected_impact === 'MEDIUM' ? 'warn' : ''}">${esc(e.expected_impact)}</span> ${esc((e.affected_assets || []).join(', '))}</td>
+        <td class="muted">${esc(origins.join(', '))}</td>
+        <td class="muted" style="font-size:11px;">Ev: ${esc((e.actual_event_at||'Unknown').slice(0,16))}<br/>Pub: ${esc((e.published_at||e.occurred_at||'').slice(0,16))}Z</td>
+      </tr>`;
+  }).join('') || '<tr><td colspan="6" class="muted">No events exported yet.</td></tr>';
+
+  if (macro.disclaimer) document.getElementById('macroDisclaimer').textContent = macro.disclaimer;
+  const theses = macro.theses || [];
+  document.getElementById('thesisCount').textContent = `${theses.length} theses`;
+  document.getElementById('thesisCards').innerHTML = theses.slice(0, 8).map(t => {
+    const bp = Number(t.bull_scenario?.probability_pct || 0);
+    const mp = Number(t.base_scenario?.probability_pct || 0);
+    const rp = Number(t.bear_scenario?.probability_pct || 0);
+    const reviews = (t.committee_reviews || []).map(rv => `<span class="badge ${rv.stance==='BULLISH'?'ok':(rv.stance==='BEARISH'||rv.stance==='REJECT'?'bad':'warn')}">${esc(rv.role)}: ${esc(rv.stance)}</span>`).join('');
+    return `
+      <div class="card">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;flex-wrap:wrap;">
+          <span><b>${esc(t.pair || t.selected_asset || 'NO ASSET')}</b> <span class="badge ${statusClass(t.committee_decision)}">${esc(t.committee_decision)}</span> <span class="badge est-tag">AI ESTIMATE</span></span>
+          <span class="muted" style="font-size:10px;">${esc(t.model_used)} · ${esc(t.expected_horizon_hours)}h</span>
+        </div>
+        <div style="margin:5px 0;font-weight:600;">${esc(t.main_catalyst)}</div>
+        <div class="muted" style="font-size:11px;">${esc(t.thesis_summary)}</div>
+        <div class="prob-bar"><div style="width:${bp}%;background:var(--green)"></div><div style="width:${mp}%;background:var(--blue)"></div><div style="width:${rp}%;background:var(--red)"></div></div>
+        <div class="muted" style="font-size:10px;">Bull ${fmt(bp,0)}% (${fmt(t.bull_scenario?.expected_return_pct,1)}%) · Base ${fmt(mp,0)}% · Bear ${fmt(rp,0)}% (${fmt(t.bear_scenario?.expected_return_pct,1)}%) · Net EV: <b>${fmt(t.net_expected_value_pct,3)}%</b></div>
+        <div style="font-size:11px;margin-top:5px;"><span class="badge bad">COUNTER</span> ${esc(t.counter_thesis || 'None')}</div>
+        ${reviews ? `<div class="role-row">${reviews}</div>` : ''}
+      </div>`;
+  }).join('') || '<div class="muted">No AI investment theses exported yet.</div>';
+
+  document.getElementById('dpSession').textContent = `Session ${sess.id || '--'} · ${String(sess.started_at||'').slice(0,10)} → ${String(sess.ends_at||'').slice(0,10)}`;
   function renderAcct(id, a, color) {
     if (!a) return;
-    const rs = a.risk_status || {};
     document.getElementById(id).innerHTML = `
       <div style="display:flex;justify-content:space-between;align-items:center;"><b>${esc(a.label || a.account_id)}</b><span class="badge sim">ISOLATED EUR LEDGER</span></div>
       <div style="font-size:19px;font-weight:800;margin:4px 0;">€${fmt(a.current_equity_eur)} <span class="badge ${a.total_net_pnl_eur >= 0 ? 'ok' : 'bad'}">${a.return_pct >= 0 ? '+' : ''}${fmt(a.return_pct, 3)}%</span></div>
-      <div class="muted" style="font-size:11px;">Cash: €${fmt(a.available_cash_eur)} · Invested: €${fmt(a.invested_capital_eur)} · Open: ${a.open_positions_count}/${rs.max_concurrent_positions||3}</div>
-      <div class="muted" style="font-size:11px;">Realized: €${fmt(a.realized_pnl_eur)} (Crypto €${fmt(a.realized_crypto_pnl_eur)} / FX €${fmt(a.realized_fx_pnl_eur)}) · Unrealized: €${fmt(a.unrealized_pnl_eur)}</div>
-      <div class="muted" style="font-size:11px;">Target risk/trade: €${fmt(rs.target_risk_per_trade_eur)} · Max daily loss: €${fmt(rs.max_daily_loss_eur)} · Fees: €${fmt(a.trading_fees_eur, 4)}</div>
-      <div class="muted" style="font-size:11px;">Win rate: ${fmt(a.win_rate_pct,1)}% · PF: ${a.profit_factor ?? '--'} · Max DD: ${fmt(a.max_drawdown_pct,3)}% · Trades: ${a.trade_count} · Skipped: ${a.skipped_decisions_count}</div>
+      <div class="muted" style="font-size:11px;">Cash: €${fmt(a.available_cash_eur)} · Invested: €${fmt(a.invested_capital_eur)} · Fees: €${fmt(a.trading_fees_eur, 4)} · Trades: ${a.trade_count} · Skipped: ${a.skipped_decisions_count}</div>
       ${sparkSvg(a.equity_curve, color)}
     `;
   }
@@ -236,91 +270,31 @@ async function loadSnapshot() {
   document.getElementById('dpCompareTable').innerHTML = ((dp.comparison && dp.comparison.table) || []).map(r =>
     `<tr><td><b>${esc(r.metric)}</b></td><td>${esc(r.PAPER_LARGE)}</td><td>${esc(r.PAPER_SMALL)}</td></tr>`
   ).join('');
-  function renderDecs(id, a) {
-    const list = (a && a.decisions) || [];
-    document.getElementById(id).innerHTML = list.slice(0, 5).map(d =>
-      `<div style="margin-top:3px;"><span class="badge ${String(d.decision).startsWith('EXECUTED') ? 'ok' : (String(d.decision).startsWith('SKIPPED') ? 'warn' : '')}">${esc(d.decision)}</span> ${esc(d.pair)} — ${esc(d.reason)}</div>`
-    ).join('') || 'No decisions recorded yet.';
-  }
-  renderDecs('dpLargeActivity', accts.PAPER_LARGE);
-  renderDecs('dpSmallActivity', accts.PAPER_SMALL);
 
-  const o = (data.outlook && data.outlook.outlook) || {};
-  const rb = document.getElementById('outlookRegime');
-  rb.textContent = o.regime || 'NEUTRAL';
-  rb.className = 'badge ' + (o.regime === 'BULLISH' ? 'ok' : o.regime === 'BEARISH' ? 'bad' : 'warn');
-  document.getElementById('outlookConf').textContent = fmt((o.confidence || 0) * 100, 0) + '%';
+  const dh = macro.decision_history || [];
+  document.getElementById('decisionCount').textContent = `${dh.length} records`;
+  document.getElementById('decisionHistoryTable').innerHTML = dh.map(d => `
+    <tr>
+      <td class="muted" style="font-size:11px;">${esc(String(d.created_at||'').slice(0,19).replace('T',' '))}</td>
+      <td><span class="badge sim">${esc(d.account_id)}</span></td>
+      <td><b>${esc(d.pair)}</b> ${esc(d.side)}</td>
+      <td><span class="badge ${statusClass(d.decision)}">${esc(d.decision)}</span></td>
+      <td class="muted" style="font-size:10px;">${esc(d.event_id||'--')}<br/>${esc(d.thesis_id||'--')}</td>
+      <td class="muted" style="font-size:11px;">€${fmt(d.executable_allocation_eur)} / €${fmt(d.estimated_fee_eur,3)} / €${fmt(d.risk_eur)}</td>
+      <td class="muted">${esc(d.reason)}</td>
+    </tr>`).join('') || '<tr><td colspan="7" class="muted">No decision records exported.</td></tr>';
+
+  document.getElementById('outlookRegime').textContent = ((data.outlook||{}).outlook||{}).regime || 'NEUTRAL';
   document.getElementById('ollamaStatus').textContent = sys.ollama_status || 'UNKNOWN';
-  document.getElementById('outlookSummary').textContent = o.summary || '';
-  const techs = (data.outlook && data.outlook.technicals) || {};
-  document.getElementById('techTable').innerHTML = Object.values(techs).map(t => `
-    <tr>
-      <td><b>${esc(t.pair)}</b></td>
-      <td><span class="badge ${t.trend === 'BULLISH' ? 'ok' : t.trend === 'BEARISH' ? 'bad' : 'warn'}">${esc(t.trend)}</span> <span class="muted">${esc(t.strategy_mode || '')}</span></td>
-      <td>${fmt(t.technical_score, 2)}</td>
-      <td>${fmt(t.rsi_14, 1)}</td>
-      <td class="muted">${esc((t.conflicts || []).join(', ') || 'None')}</td>
-    </tr>`).join('') || '<tr><td colspan="5" class="muted">No indicator data exported.</td></tr>';
+  document.getElementById('aiCalls').textContent = `${sys.ai_calls_local || 0} / ${sys.ai_calls_skipped_cache || 0}`;
+  document.getElementById('techTable').innerHTML = Object.values((data.outlook||{}).technicals||{}).map(t => `
+    <tr><td><b>${esc(t.pair)}</b></td><td>${esc(t.trend)}</td><td>${fmt(t.rsi_14,1)}</td><td class="muted">${fmt(t.atr_pct,2)}% · ${esc((t.conflicts||[]).join(', ')||'OK')}</td></tr>`
+  ).join('') || '<tr><td colspan="4" class="muted">No indicator data exported.</td></tr>';
 
-  const dbadge = document.getElementById('driftBadge');
-  dbadge.textContent = sys.ui_drift_detected ? 'UI DRIFT DETECTED' : 'UI SELECTORS: OK';
-  dbadge.className = 'badge ' + (sys.ui_drift_detected ? 'bad' : 'ok');
-  document.getElementById('systemKvs').innerHTML = `
-    <div class="card"><div class="lbl">Reconciliation</div><div class="val" style="font-size:12px">${esc(sys.reconciliation_status || 'NEVER_SYNCED')}</div></div>
-    <div class="card"><div class="lbl">Local AI Calls</div><div class="val">${sys.ai_calls_local || 0}</div></div>
-    <div class="card"><div class="lbl">Cache Hits</div><div class="val">${sys.ai_calls_skipped_cache || 0}</div></div>
-    <div class="card"><div class="lbl">Pending Browser Jobs</div><div class="val">${sys.pending_browser_jobs || 0}</div></div>
-  `;
-  const snaps = Object.values((data.portfolio && data.portfolio.latest_browser_snapshots) || {});
-  document.getElementById('snapshotTable').innerHTML = snaps.map(s => `
-    <tr>
-      <td><b>${esc(s.pair)}</b></td>
-      <td>${sym(s.pair)}${fmt(s.last_price, s.last_price < 10 ? 4 : 2)}</td>
-      <td>${s.spread_pct !== null && s.spread_pct !== undefined ? fmt(s.spread_pct, 3) + '%' : '--'}</td>
-      <td>${s.change_24h_pct !== null && s.change_24h_pct !== undefined ? fmt(s.change_24h_pct, 2) + '%' : '--'}</td>
-      <td class="muted">${s.bid_depth_pct ? fmt(s.bid_depth_pct,1)+'% / '+fmt(s.ask_depth_pct,1)+'%' : '--'}</td>
-      <td class="muted">${esc((s.timestamp || '').slice(0,19).replace('T',' '))}Z</td>
-    </tr>`).join('') || '<tr><td colspan="6" class="muted">No market observations exported.</td></tr>';
-
-  const sigs = (data.signals && data.signals.signals) || [];
-  document.getElementById('signalCount').textContent = sigs.length + ' signals';
-  document.getElementById('signalsTable').innerHTML = sigs.map(s => `
-    <tr>
-      <td><b>${esc(s.pair)}</b></td>
-      <td><span class="badge ${s.side === 'BUY' ? 'ok' : 'bad'}">${esc(s.side)}</span></td>
-      <td>${esc(s.order_type)}</td>
-      <td>${sym(s.pair)}${fmt(s.entry_price, s.entry_price < 10 ? 4 : 2)}</td>
-      <td>${sym(s.pair)}${fmt(s.expected_target, s.entry_price < 10 ? 4 : 2)}</td>
-      <td>${sym(s.pair)}${fmt(s.stop_loss, s.entry_price < 10 ? 4 : 2)}</td>
-      <td>${fmt(s.expected_risk_reward, 2)}</td>
-      <td>${fmt(s.confidence_score*100, 0)}%</td>
-      <td>${esc(s.status)}</td>
-      <td class="muted">${esc(s.reason)}</td>
-    </tr>`).join('') || '<tr><td colspan="10" class="muted">No signals exported.</td></tr>';
-
-  const evs = (data.news && data.news.events) || [];
-  document.getElementById('newsCount').textContent = evs.length + ' events';
-  document.getElementById('newsTable').innerHTML = evs.map(e => `
-    <tr>
-      <td>${esc(e.headline)}</td>
-      <td><span class="badge ${e.confirmed ? 'ok' : 'warn'}">${e.confirmed ? 'CONFIRMED' : 'UNVERIFIED'}</span></td>
-      <td><span class="badge ${e.expected_impact === 'HIGH' ? 'bad' : e.expected_impact === 'MEDIUM' ? 'warn' : ''}">${esc(e.expected_impact)} ${esc(e.sentiment)}</span></td>
-      <td>${esc((e.affected_assets || []).join(', '))}</td>
-      <td class="muted">${esc(((e.independent_origins && e.independent_origins.length) ? e.independent_origins : e.corroborating_sources || []).join(', '))}</td>
-    </tr>`).join('') || '<tr><td colspan="5" class="muted">No news events exported.</td></tr>';
-
-  const oc = sys.order_counts || {};
-  document.getElementById('orderCounts').textContent = `Pending: ${oc.pending||0} · Filled: ${oc.filled||0} · Failed: ${oc.failed||0} · Unreconciled: ${oc.unreconciled||0}`;
-  const orders = (data.trades && data.trades.orders) || [];
-  document.getElementById('ordersTable').innerHTML = orders.map(o => `
-    <tr>
-      <td><b>${esc(o.pair)}</b></td>
-      <td>${esc(o.side)}</td>
-      <td><span class="badge ${statusClass(o.display_badge)}">${esc(o.display_badge)}</span></td>
-      <td>${fmt(o.executed_base_qty || 0, 6)} / ${fmt(o.requested_base_qty, 6)}</td>
-      <td>${sym(o.pair)}${fmt(o.executed_price || o.requested_price, o.requested_price < 10 ? 4 : 2)}</td>
-      <td>${sym(o.pair)}${fmt(o.fees_quote, 4)}</td>
-    </tr>`).join('') || '<tr><td colspan="6" class="muted">No legacy orders exported.</td></tr>';
+  document.getElementById('driftBadge').textContent = sys.ui_drift_detected ? 'UI DRIFT DETECTED' : 'UI SELECTORS: OK';
+  document.getElementById('snapshotTable').innerHTML = Object.values((data.portfolio||{}).latest_browser_snapshots||{}).map(s => `
+    <tr><td><b>${esc(s.pair)}</b></td><td>${sym(s.pair)}${fmt(s.last_price, s.last_price<10?4:2)}</td><td>${s.spread_pct!==null&&s.spread_pct!==undefined?fmt(s.spread_pct,3)+'%':'--'}</td><td>${s.change_24h_pct!==null&&s.change_24h_pct!==undefined?fmt(s.change_24h_pct,2)+'%':'--'}</td><td class="muted">${s.bid_depth_pct?fmt(s.bid_depth_pct,1)+'%/'+fmt(s.ask_depth_pct,1)+'%':'--'}</td><td class="muted">${esc((s.timestamp||'').slice(0,19).replace('T',' '))}Z</td></tr>`
+  ).join('') || '<tr><td colspan="6" class="muted">No observations exported.</td></tr>';
 
   const blockers = sys.live_activation_blockers || [];
   document.getElementById('liveBlockers').innerHTML = blockers.length
@@ -364,6 +338,17 @@ def export_static_dashboard(config: AppConfig, out_dir: Path | str | None = None
         if s:
             snaps[pair] = s.model_dump()
 
+    news_events = db.list_news_events(limit=30)
+    analyses = db.list_event_analyses(limit=30)
+    theses = db.list_investment_theses(limit=30)
+    large_decs = db.list_paper_decisions("PAPER_LARGE", limit=20)
+    small_decs = db.list_paper_decisions("PAPER_SMALL", limit=20)
+    decision_history = sorted(
+        [d.model_dump() for d in (*large_decs, *small_decs)],
+        key=lambda x: str(x.get("created_at", "")),
+        reverse=True,
+    )[:30]
+
     payload = {
         "exported_at": utc_now_iso(),
         "snapshot_type": "READ_ONLY_GITHUB_PAGES",
@@ -388,7 +373,16 @@ def export_static_dashboard(config: AppConfig, out_dir: Path | str | None = None
                 "unreconciled": len([o for o in orders if o.lifecycle_state == "TIMEOUT_UNRECONCILED"]),
             },
         },
-        "news": {"events": [e.model_dump() for e in db.list_news_events(limit=30)]},
+        "news": {"events": [e.model_dump() for e in news_events]},
+        "macro_intelligence": {
+            "strategy_name": config.dual_paper.strategy_name,
+            "disclaimer": "Verified facts come from primary/corroborated sources. Scenario probabilities, return forecasts, and EV values are AI estimates, NOT guaranteed outcomes.",
+            "events": [e.model_dump() for e in news_events],
+            "event_lifecycles": {e.id: db.list_event_lifecycle(e.id) for e in news_events[:20]},
+            "analyses": [a.model_dump() for a in analyses],
+            "theses": [t.model_dump() for t in theses],
+            "decision_history": decision_history,
+        },
         "outlook": {
             "outlook": json.loads(raw_outlook) if raw_outlook else {"regime": "NEUTRAL", "confidence": 0.5, "summary": ""},
             "technicals": json.loads(raw_tech) if raw_tech else {},

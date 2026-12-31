@@ -46,7 +46,7 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
     templates_dir = Path(__file__).resolve().parent / "templates"
     templates = Jinja2Templates(directory=str(templates_dir))
 
-    app = FastAPI(title="Revolut X Autonomous Browser Trader", version="3.0.0")
+    app = FastAPI(title="Revolut X Autonomous Browser Trader", version="3.2.0")
     app.state.config = cfg
     app.state.db = db
     app.state.risk = risk
@@ -223,6 +223,30 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
     async def api_cycle(req: CycleRequest):
         res = orch.run_cycle(mode=req.mode, skip_news_fetch=req.skip_news, use_ai=req.use_ai)
         return res
+
+    # --- Phase 3.2: Macro & Geopolitical Event Intelligence Endpoints ---
+    @app.get("/api/macro-intelligence")
+    async def api_macro_intelligence(limit: int = 30):
+        events = db.list_news_events(limit=limit)
+        analyses = db.list_event_analyses(limit=limit)
+        theses = db.list_investment_theses(limit=limit)
+        lifecycles = {e.id: db.list_event_lifecycle(e.id) for e in events[:20]}
+        large_decs = db.list_paper_decisions("PAPER_LARGE", limit=25)
+        small_decs = db.list_paper_decisions("PAPER_SMALL", limit=25)
+        decision_history = sorted(
+            [d.model_dump() for d in (*large_decs, *small_decs)],
+            key=lambda x: str(x.get("created_at", "")),
+            reverse=True,
+        )[:40]
+        return {
+            "strategy_name": cfg.dual_paper.strategy_name,
+            "disclaimer": "Verified facts come from primary/corroborated news sources. All scenario probabilities, return forecasts, and EV calculations are AI estimates, NOT guaranteed market outcomes.",
+            "events": [e.model_dump() for e in events],
+            "event_lifecycles": lifecycles,
+            "analyses": [a.model_dump() for a in analyses],
+            "theses": [t.model_dump() for t in theses],
+            "decision_history": decision_history,
+        }
 
     # --- Phase 3: Dual Paper Portfolio Endpoints ---
     @app.get("/api/dual-paper")

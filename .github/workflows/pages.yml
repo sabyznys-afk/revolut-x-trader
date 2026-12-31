@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - feat/phase3-dual-paper-portfolios
+      - feat/phase3-news-macro-intelligence
     paths:
       - "docs/**"
       - ".github/workflows/pages.yml"

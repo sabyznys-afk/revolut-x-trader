@@ -8,8 +8,10 @@ from revolut_x_trader.models import (
     AssetBalance,
     BrowserJob,
     Candle,
+    EventAnalysis,
     EvaluationReport,
     FxRate,
+    InvestmentThesis,
     MarketSnapshot,
     NewsEvent,
     OrderRecord,
@@ -543,6 +545,60 @@ class Database:
             self._ensure_column(conn, "news_events", "published_at", "TEXT")
             self._ensure_column(conn, "news_events", "independent_origins_json", "TEXT NOT NULL DEFAULT '[]'")
             self._ensure_column(conn, "news_events", "reaction_in_atrs", "REAL")
+            self._ensure_column(conn, "news_events", "actual_event_at", "TEXT")
+            self._ensure_column(conn, "news_events", "lifecycle_state", "TEXT NOT NULL DEFAULT 'DETECTED'")
+            self._ensure_column(conn, "news_events", "revision", "INTEGER NOT NULL DEFAULT 1")
+            self._ensure_column(conn, "news_events", "retracted", "INTEGER NOT NULL DEFAULT 0")
+            self._ensure_column(conn, "news_events", "conflicting_reports_json", "TEXT NOT NULL DEFAULT '[]'")
+            self._ensure_column(conn, "news_events", "source_reliability", "REAL NOT NULL DEFAULT 0.8")
+            self._ensure_column(conn, "paper_account_positions", "entry_fee_eur", "REAL NOT NULL DEFAULT 0.0")
+            self._ensure_column(conn, "paper_account_positions", "entry_fx_cost_eur", "REAL NOT NULL DEFAULT 0.0")
+            self._ensure_column(conn, "paper_account_positions", "event_id", "TEXT")
+            self._ensure_column(conn, "paper_account_positions", "thesis_id", "TEXT")
+            self._ensure_column(conn, "paper_account_positions", "thesis_expires_at", "TEXT")
+            self._ensure_column(conn, "paper_account_positions", "correlated_event_cluster", "TEXT")
+            self._ensure_column(conn, "paper_account_orders", "event_id", "TEXT")
+            self._ensure_column(conn, "paper_account_orders", "thesis_id", "TEXT")
+            self._ensure_column(conn, "paper_account_trades", "event_id", "TEXT")
+            self._ensure_column(conn, "paper_account_trades", "thesis_id", "TEXT")
+            self._ensure_column(conn, "paper_account_decisions", "event_id", "TEXT")
+            self._ensure_column(conn, "paper_account_decisions", "thesis_id", "TEXT")
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS event_analyses (
+                    id TEXT PRIMARY KEY,
+                    event_id TEXT NOT NULL,
+                    payload_json TEXT NOT NULL,
+                    ai_available INTEGER NOT NULL DEFAULT 0,
+                    model_used TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_evan_event ON event_analyses(event_id, created_at DESC);
+
+                CREATE TABLE IF NOT EXISTS investment_theses (
+                    id TEXT PRIMARY KEY,
+                    event_id TEXT NOT NULL,
+                    analysis_id TEXT NOT NULL,
+                    pair TEXT,
+                    committee_decision TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    net_expected_value_pct REAL NOT NULL DEFAULT 0.0,
+                    payload_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_thesis_event ON investment_theses(event_id, created_at DESC);
+
+                CREATE TABLE IF NOT EXISTS event_lifecycle_history (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    event_id TEXT NOT NULL,
+                    from_state TEXT,
+                    to_state TEXT NOT NULL,
+                    reason TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_evlife_event ON event_lifecycle_history(event_id, id ASC);
+                """
+            )
 
             # Enforce persistent unique idempotency keys on orders table
             try:
@@ -806,21 +862,29 @@ class Database:
             conn.execute(
                 """
                 INSERT INTO news_events(
-                    id, cluster_key, headline, what_happened, occurred_at, published_at, detected_at,
-                    confirmed, corroborating_sources_json, independent_origins_json, source_urls_json,
-                    highest_tier, categories_json, affected_assets_json, sentiment, expected_impact,
+                    id, cluster_key, headline, what_happened, occurred_at, actual_event_at,
+                    published_at, detected_at, lifecycle_state, revision, retracted,
+                    conflicting_reports_json, confirmed, corroborating_sources_json,
+                    independent_origins_json, source_urls_json, highest_tier, source_reliability,
+                    categories_json, affected_assets_json, sentiment, expected_impact,
                     impact_score, confidence, already_reacted, reaction_note, reaction_in_atrs,
                     opportunity_summary, ai_model_used
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(cluster_key) DO UPDATE SET
                     headline=excluded.headline,
                     what_happened=excluded.what_happened,
+                    actual_event_at=COALESCE(excluded.actual_event_at, news_events.actual_event_at),
                     published_at=excluded.published_at,
+                    lifecycle_state=excluded.lifecycle_state,
+                    revision=excluded.revision,
+                    retracted=excluded.retracted,
+                    conflicting_reports_json=excluded.conflicting_reports_json,
                     confirmed=excluded.confirmed,
                     corroborating_sources_json=excluded.corroborating_sources_json,
                     independent_origins_json=excluded.independent_origins_json,
                     source_urls_json=excluded.source_urls_json,
                     highest_tier=excluded.highest_tier,
+                    source_reliability=excluded.source_reliability,
                     categories_json=excluded.categories_json,
                     affected_assets_json=excluded.affected_assets_json,
                     sentiment=excluded.sentiment,
@@ -839,13 +903,19 @@ class Database:
                     ev.headline,
                     ev.what_happened,
                     ev.occurred_at,
+                    ev.actual_event_at,
                     ev.published_at,
                     ev.detected_at,
+                    ev.lifecycle_state,
+                    ev.revision,
+                    int(ev.retracted),
+                    json.dumps(ev.conflicting_reports, ensure_ascii=False),
                     int(ev.confirmed),
                     json.dumps(ev.corroborating_sources, ensure_ascii=False),
                     json.dumps(ev.independent_origins, ensure_ascii=False),
                     json.dumps(ev.source_urls, ensure_ascii=False),
                     ev.highest_tier,
+                    ev.source_reliability,
                     json.dumps(ev.categories),
                     json.dumps(ev.affected_assets),
                     ev.sentiment,
@@ -877,13 +947,19 @@ class Database:
                 headline=r["headline"],
                 what_happened=r["what_happened"],
                 occurred_at=r["occurred_at"],
+                actual_event_at=r["actual_event_at"] if "actual_event_at" in r.keys() else None,
                 published_at=r["published_at"] if "published_at" in r.keys() else None,
                 detected_at=r["detected_at"],
+                lifecycle_state=r["lifecycle_state"] if "lifecycle_state" in r.keys() else "DETECTED",
+                revision=int(r["revision"] or 1) if "revision" in r.keys() else 1,
+                retracted=bool(r["retracted"]) if "retracted" in r.keys() else False,
+                conflicting_reports=json.loads(r["conflicting_reports_json"] or "[]") if "conflicting_reports_json" in r.keys() else [],
                 confirmed=bool(r["confirmed"]),
                 corroborating_sources=json.loads(r["corroborating_sources_json"]),
                 independent_origins=json.loads(r["independent_origins_json"] or "[]") if "independent_origins_json" in r.keys() else [],
                 source_urls=json.loads(r["source_urls_json"]),
                 highest_tier=r["highest_tier"],
+                source_reliability=float(r["source_reliability"] if "source_reliability" in r.keys() and r["source_reliability"] is not None else 0.8),
                 categories=json.loads(r["categories_json"]),
                 affected_assets=json.loads(r["affected_assets_json"]),
                 sentiment=r["sentiment"],
@@ -1898,8 +1974,10 @@ class Database:
                         avg_entry_price_quote, avg_entry_price_eur, entry_eur_usd_rate,
                         current_price_quote, current_price_eur, unrealized_pnl_eur,
                         unrealized_crypto_pnl_eur, unrealized_fx_pnl_eur, cost_basis_eur,
+                        entry_fee_eur, entry_fx_cost_eur, event_id, thesis_id,
+                        thesis_expires_at, correlated_event_cluster,
                         stop_loss_quote, take_profit_quote, opened_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         pos.account_id,
@@ -1915,6 +1993,12 @@ class Database:
                         pos.unrealized_crypto_pnl_eur,
                         pos.unrealized_fx_pnl_eur,
                         pos.cost_basis_eur,
+                        pos.entry_fee_eur,
+                        pos.entry_fx_cost_eur,
+                        pos.event_id,
+                        pos.thesis_id,
+                        pos.thesis_expires_at,
+                        pos.correlated_event_cluster,
                         pos.stop_loss_quote,
                         pos.take_profit_quote,
                         pos.opened_at,
@@ -1936,14 +2020,15 @@ class Database:
             conn.execute(
                 """
                 INSERT OR REPLACE INTO paper_account_orders(
-                    id, account_id, session_id, signal_id, idempotency_key, strategy_name,
+                    id, account_id, session_id, signal_id, event_id, thesis_id, idempotency_key, strategy_name,
                     pair, quote_currency, side, order_type, requested_qty_base, executed_qty_base,
                     price_quote, price_eur, fx_rate_used, fx_source, notional_eur, fee_eur,
                     fx_cost_eur, slippage_bps, status, reason, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
-                    order.id, order.account_id, order.session_id, order.signal_id, order.idempotency_key,
+                    order.id, order.account_id, order.session_id, order.signal_id, order.event_id, order.thesis_id,
+                    order.idempotency_key,
                     order.strategy_name, order.pair.upper(), order.quote_currency.upper(), order.side,
                     order.order_type, order.requested_qty_base, order.executed_qty_base, order.price_quote,
                     order.price_eur, order.fx_rate_used, order.fx_source, order.notional_eur, order.fee_eur,
@@ -1967,14 +2052,15 @@ class Database:
             conn.execute(
                 """
                 INSERT INTO paper_account_orders(
-                    id, account_id, session_id, signal_id, idempotency_key, strategy_name,
+                    id, account_id, session_id, signal_id, event_id, thesis_id, idempotency_key, strategy_name,
                     pair, quote_currency, side, order_type, requested_qty_base, executed_qty_base,
                     price_quote, price_eur, fx_rate_used, fx_source, notional_eur, fee_eur,
                     fx_cost_eur, slippage_bps, status, reason, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
-                    order.id, order.account_id, order.session_id, order.signal_id, order.idempotency_key,
+                    order.id, order.account_id, order.session_id, order.signal_id, order.event_id, order.thesis_id,
+                    order.idempotency_key,
                     order.strategy_name, order.pair.upper(), order.quote_currency.upper(), order.side,
                     order.order_type, order.requested_qty_base, order.executed_qty_base, order.price_quote,
                     order.price_eur, order.fx_rate_used, order.fx_source, order.notional_eur, order.fee_eur,
@@ -2013,15 +2099,16 @@ class Database:
             conn.execute(
                 """
                 INSERT OR REPLACE INTO paper_account_trades(
-                    id, account_id, order_id, signal_id, strategy_name, pair, quote_currency,
+                    id, account_id, order_id, signal_id, event_id, thesis_id, strategy_name, pair, quote_currency,
                     side, quantity_base, entry_price_quote, exit_price_quote, entry_price_eur,
                     exit_price_eur, entry_fx_rate, exit_fx_rate, fx_source, notional_eur,
                     fee_eur, fx_cost_eur, total_pnl_eur, crypto_pnl_eur, fx_pnl_eur,
                     pnl_pct, status, opened_at, closed_at, reason
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
-                    trade.id, trade.account_id, trade.order_id, trade.signal_id, trade.strategy_name,
+                    trade.id, trade.account_id, trade.order_id, trade.signal_id, trade.event_id, trade.thesis_id,
+                    trade.strategy_name,
                     trade.pair.upper(), trade.quote_currency.upper(), trade.side, trade.quantity_base,
                     trade.entry_price_quote, trade.exit_price_quote, trade.entry_price_eur, trade.exit_price_eur,
                     trade.entry_fx_rate, trade.exit_fx_rate, trade.fx_source, trade.notional_eur,
@@ -2056,14 +2143,15 @@ class Database:
             conn.execute(
                 """
                 INSERT INTO paper_account_decisions(
-                    id, account_id, session_id, signal_id, strategy_name, pair, side, decision,
+                    id, account_id, session_id, signal_id, event_id, thesis_id, strategy_name, pair, side, decision,
                     intended_allocation_eur, executable_allocation_eur, estimated_fee_eur,
                     estimated_round_trip_cost_eur, remaining_cash_eur, risk_eur,
                     fx_rate_used, fx_source, reason, created_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
-                    dec.id, dec.account_id, dec.session_id, dec.signal_id, dec.strategy_name,
+                    dec.id, dec.account_id, dec.session_id, dec.signal_id, dec.event_id, dec.thesis_id,
+                    dec.strategy_name,
                     dec.pair.upper(), dec.side, dec.decision, dec.intended_allocation_eur,
                     dec.executable_allocation_eur, dec.estimated_fee_eur, dec.estimated_round_trip_cost_eur,
                     dec.remaining_cash_eur, dec.risk_eur, dec.fx_rate_used, dec.fx_source, dec.reason, dec.created_at,
@@ -2165,3 +2253,89 @@ class Database:
             )
             conn.commit()
         return acct
+
+    # --- Phase 3.2: Event Analyses, Investment Theses & Lifecycle History ---
+    def record_event_lifecycle(self, event_id: str, to_state: str, from_state: Optional[str] = None, reason: str = "") -> None:
+        with self.connect() as conn:
+            conn.execute(
+                "INSERT INTO event_lifecycle_history(event_id, from_state, to_state, reason, created_at) VALUES (?, ?, ?, ?, ?)",
+                (event_id, from_state, to_state, reason, utc_now_iso()),
+            )
+            conn.commit()
+
+    def list_event_lifecycle(self, event_id: str) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM event_lifecycle_history WHERE event_id = ? ORDER BY id ASC",
+                (event_id,),
+            ).fetchall()
+        return [dict(r) for r in rows]
+
+    def save_event_analysis(self, analysis: EventAnalysis) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO event_analyses(id, event_id, payload_json, ai_available, model_used, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    analysis.id,
+                    analysis.event_id,
+                    analysis.model_dump_json(),
+                    int(analysis.ai_available),
+                    analysis.model_used,
+                    analysis.created_at,
+                ),
+            )
+            conn.commit()
+
+    def list_event_analyses(self, limit: int = 50, event_id: Optional[str] = None) -> list[EventAnalysis]:
+        sql = "SELECT payload_json FROM event_analyses"
+        params: list[Any] = []
+        if event_id:
+            sql += " WHERE event_id = ?"
+            params.append(event_id)
+        sql += " ORDER BY created_at DESC LIMIT ?"
+        params.append(limit)
+        with self.connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [EventAnalysis.model_validate_json(r["payload_json"]) for r in rows]
+
+    def save_investment_thesis(self, thesis: InvestmentThesis) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO investment_theses(
+                    id, event_id, analysis_id, pair, committee_decision, status,
+                    net_expected_value_pct, payload_json, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    thesis.id,
+                    thesis.event_id,
+                    thesis.analysis_id,
+                    thesis.pair,
+                    thesis.committee_decision,
+                    thesis.status,
+                    thesis.net_expected_value_pct,
+                    thesis.model_dump_json(),
+                    thesis.created_at,
+                ),
+            )
+            conn.commit()
+
+    def get_investment_thesis(self, thesis_id: str) -> Optional[InvestmentThesis]:
+        with self.connect() as conn:
+            r = conn.execute("SELECT payload_json FROM investment_theses WHERE id = ?", (thesis_id,)).fetchone()
+        return InvestmentThesis.model_validate_json(r["payload_json"]) if r else None
+
+    def list_investment_theses(self, limit: int = 50, active_only: bool = False) -> list[InvestmentThesis]:
+        sql = "SELECT payload_json FROM investment_theses"
+        params: list[Any] = []
+        if active_only:
+            sql += " WHERE status = 'ACTIVE'"
+        sql += " ORDER BY created_at DESC LIMIT ?"
+        params.append(limit)
+        with self.connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [InvestmentThesis.model_validate_json(r["payload_json"]) for r in rows]
