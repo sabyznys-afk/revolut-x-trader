@@ -11,16 +11,14 @@ It never creates, resets or restarts a session, and never submits real orders.
 """
 
 import logging
-import sys
 import time
-from contextlib import contextmanager
 from datetime import datetime, timezone
-from pathlib import Path
-from typing import Any, Iterator, Optional
+from typing import Any, Optional
 
 from revolut_x_trader.browser.bridge import OPEN_JOB_STATUSES, AntigravityNativeBrowserAdapter
 from revolut_x_trader.config import AppConfig
 from revolut_x_trader.engine.dual_paper import DualPaperEngine
+from revolut_x_trader.locks import process_lock
 from revolut_x_trader.models import PaperSessionRecord, new_id, utc_now_iso
 from revolut_x_trader.risk.guardrails import RiskManager
 from revolut_x_trader.storage.db import Database
@@ -36,36 +34,6 @@ def _parse_iso(ts: str) -> datetime:
     return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
 
 
-@contextmanager
-def _process_lock(path: Path) -> Iterator[bool]:
-    """OS-level single-instance lock; the OS releases it if the process dies."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    handle = open(path, "a+")
-    locked = False
-    try:
-        try:
-            if sys.platform == "win32":
-                import msvcrt
-
-                handle.seek(0)
-                msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
-            else:
-                import fcntl
-
-                fcntl.flock(handle.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
-            locked = True
-        except OSError:
-            locked = False
-        yield locked
-    finally:
-        if locked and sys.platform == "win32":
-            import msvcrt
-
-            handle.seek(0)
-            msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
-        handle.close()
-
-
 class SevenDayPaperSessionRunner:
     def __init__(self, config: AppConfig, db: Database, dual_paper: Optional[DualPaperEngine] = None):
         self.config = config
@@ -77,7 +45,7 @@ class SevenDayPaperSessionRunner:
 
     # --- status -----------------------------------------------------------------
     def process_alive(self) -> bool:
-        with _process_lock(self.lock_path) as acquired:
+        with process_lock(self.lock_path) as acquired:
             return not acquired
 
     def _expired(self, session: PaperSessionRecord) -> bool:
@@ -207,7 +175,7 @@ class SevenDayPaperSessionRunner:
     # --- daemon -----------------------------------------------------------------
     def run_loop(self, interval_seconds: int = 300, max_ticks: Optional[int] = None, use_ai: bool = True) -> None:
         interval = max(30, interval_seconds)
-        with _process_lock(self.lock_path) as acquired:
+        with process_lock(self.lock_path) as acquired:
             if not acquired:
                 raise RuntimeError("A dual-paper daemon is already running for this database.")
             # A killed daemon can leave its cycle lock behind; we now hold the only process lock.

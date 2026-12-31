@@ -353,6 +353,18 @@ class MacroEventEngine:
             f"- {surprise_text(o)}" for o in self.expectations.match_event(event) if o.quality_status == "VERIFIED"
         ) or "- none recorded"
 
+        # What the model is shown, kept for audit: one row per distinct version of the evidence.
+        dossier = {
+            "event": event.model_dump(mode="json"),
+            "article_excerpts": excerpts,
+            "macro_indicators": context.get("indicators", {}),
+            "unavailable": context.get("unavailable", []),
+            "market_expectations": [o.model_dump() for o in self.expectations.match_event(event)],
+            "market_context": market_ctx,
+        }
+        digest = hashlib.sha256(json.dumps(dossier, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+        self.db.save_dossier(event.id, event.revision, dossier, digest)
+
         return f"""You are an independent institutional macro hedge-fund analyst & crypto event-driven investment committee.
 Analyze ONLY the verified evidence below. DO NOT invent economic consensus forecasts, figures, or source confirmations.
 Consensus figures exist ONLY if listed under RECORDED MARKET EXPECTATIONS below. If none are listed, never say a result beat, missed or surprised expectations.

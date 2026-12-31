@@ -17,6 +17,7 @@ from revolut_x_trader.models import (
     MarketExpectationObservation,
     MarketSnapshot,
     NewsEvent,
+    NewsItem,
     OrderRecord,
     OrderTransitionRecord,
     PaperAccountOrder,
@@ -120,6 +121,25 @@ CREATE TABLE IF NOT EXISTS market_snapshots (
     ui_drift_detected INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_mkt_pair_ts ON market_snapshots(pair, timestamp DESC);
+
+CREATE TABLE IF NOT EXISTS research_items (
+    fingerprint TEXT PRIMARY KEY,
+    source_name TEXT NOT NULL,
+    published_at TEXT NOT NULL,
+    retrieved_at TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    payload_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_research_items_pub ON research_items(published_at DESC);
+
+CREATE TABLE IF NOT EXISTS research_dossiers (
+    event_id TEXT NOT NULL,
+    revision INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    PRIMARY KEY (event_id, revision, content_hash)
+);
 
 CREATE TABLE IF NOT EXISTS market_expectations (
     release_id TEXT PRIMARY KEY,
@@ -1114,6 +1134,49 @@ class Database:
             raw_url=r["raw_url"],
             ui_drift_detected=bool(r["ui_drift_detected"]),
         )
+
+    # --- research store --------------------------------------------------------
+    def save_research_items(self, rows: list[tuple[NewsItem, str]]) -> int:
+        """Insert unseen items in one transaction; the first retrieval is kept. Returns new rows."""
+        now = utc_now_iso()
+        with self.connect() as conn:
+            before = conn.total_changes
+            conn.executemany(
+                "INSERT OR IGNORE INTO research_items(fingerprint, source_name, published_at, retrieved_at, content_hash, payload_json) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                [(i.fingerprint, i.source_name, i.published_at, now, digest, i.model_dump_json()) for i, digest in rows],
+            )
+            return conn.total_changes - before
+
+    def list_research_items(self, limit: int = 100) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT retrieved_at, content_hash, payload_json FROM research_items ORDER BY published_at DESC LIMIT ?", (limit,)
+            ).fetchall()
+        return [{**json.loads(r["payload_json"]), "retrieved_at": r["retrieved_at"], "content_hash": r["content_hash"]} for r in rows]
+
+    def count_research_items(self) -> int:
+        with self.connect() as conn:
+            return int(conn.execute("SELECT COUNT(*) FROM research_items").fetchone()[0])
+
+    def save_dossier(self, event_id: str, revision: int, payload: dict[str, Any], digest: str) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO research_dossiers(event_id, revision, created_at, content_hash, payload_json) VALUES (?, ?, ?, ?, ?)",
+                (event_id, revision, utc_now_iso(), digest, json.dumps(payload, default=str)),
+            )
+
+    def get_latest_dossier(self, event_id: str) -> Optional[dict[str, Any]]:
+        with self.connect() as conn:
+            r = conn.execute(
+                "SELECT payload_json FROM research_dossiers WHERE event_id = ? ORDER BY revision DESC, created_at DESC LIMIT 1",
+                (event_id,),
+            ).fetchone()
+        return json.loads(r["payload_json"]) if r else None
+
+    def count_research_dossiers(self) -> int:
+        with self.connect() as conn:
+            return int(conn.execute("SELECT COUNT(*) FROM research_dossiers").fetchone()[0])
 
     # --- recorded market expectations ---------------------------------------
     def save_expectation(self, obs: MarketExpectationObservation) -> None:

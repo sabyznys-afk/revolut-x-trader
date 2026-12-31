@@ -88,6 +88,12 @@ class NewsConfig(BaseModel):
     already_reacted_atr_multiplier: float = 1.5
 
 
+class ResearchConfig(BaseModel):
+    interval_seconds: int = 300
+    disabled_sources: list[str] = Field(default_factory=list)
+    max_article_events_per_cycle: int = 5
+
+
 class MarketConfig(BaseModel):
     candle_cache_ttl_seconds: int = 300
     candle_interval_minutes: int = 60
@@ -218,6 +224,7 @@ class AppConfig(BaseModel):
     live_risk_limits: LiveRiskLimits = Field(default_factory=LiveRiskLimits)
     paper_risk_limits: PaperRiskLimits = Field(default_factory=PaperRiskLimits)
     news: NewsConfig = Field(default_factory=NewsConfig)
+    research: ResearchConfig = Field(default_factory=ResearchConfig)
     market: MarketConfig = Field(default_factory=MarketConfig)
     ai: AIConfig = Field(default_factory=AIConfig)
     strategy: StrategyConfig = Field(default_factory=StrategyConfig)

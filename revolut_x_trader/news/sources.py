@@ -200,7 +200,6 @@ NEWS_SOURCES: list[NewsFeedSource] = [
         tier="crypto_institutional",
         reliability_weight=0.84,
         categories=["crypto", "etf", "institutional", "regulation", "security"],
-        fallback_urls=["https://decrypt.co/feed"],
     ),
     NewsFeedSource(
         name="The Block",
@@ -215,5 +214,27 @@ NEWS_SOURCES: list[NewsFeedSource] = [
         tier="crypto_institutional",
         reliability_weight=0.72,
         categories=["crypto", "regulation", "institutional", "security"],
+    ),
+    NewsFeedSource(
+        name="Decrypt",
+        url="https://decrypt.co/feed",
+        tier="crypto_institutional",
+        reliability_weight=0.74,
+        categories=["crypto", "regulation", "institutional", "security"],
+    ),
+    NewsFeedSource(
+        name="Eurostat",
+        url="https://ec.europa.eu/eurostat/en/search?p_p_id=estatsearchportlet_WAR_estatsearchportlet&p_p_lifecycle=2&p_p_resource_id=atom&_estatsearchportlet_WAR_estatsearchportlet_collection=CAT_PREREL",
+        tier="official",
+        reliability_weight=0.97,
+        categories=["macro", "inflation", "employment", "gdp", "euro"],
+    ),
+    # Treasury and IMF publish no usable feed; an aggregator needs corroboration like any wire.
+    NewsFeedSource(
+        name="US Treasury and IMF (via Google News)",
+        url="https://news.google.com/rss/search?q=site:home.treasury.gov+OR+site:imf.org&hl=en-US&gl=US&ceid=US:en",
+        tier="wire",
+        reliability_weight=0.90,
+        categories=["macro", "sanctions", "yields", "economy"],
     ),
 ]

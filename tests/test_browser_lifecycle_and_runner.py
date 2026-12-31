@@ -204,7 +204,7 @@ def test_rejected_or_missing_red_team_review_blocks_the_buy(tmp_path):
 
 
 def test_only_one_daemon_can_run(tmp_path):
-    from revolut_x_trader.engine.session_runner import _process_lock
+    from revolut_x_trader.locks import process_lock as _process_lock
 
     cfg, db, fx = _env(tmp_path)
     runner = SevenDayPaperSessionRunner(cfg, db, dual_paper=DualPaperEngine(cfg, db, fx_service=fx))

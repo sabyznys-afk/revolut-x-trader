@@ -185,3 +185,8 @@ dual_paper:
     max_cost_to_risk_ratio: 0.35
     cooldown_seconds: 300
     max_fill_fraction: 1.0
+
+research:
+  interval_seconds: 300
+  disabled_sources: [] # source names from research-sources
+  max_article_events_per_cycle: 5 # bounded article retrieval from allowlisted publishers

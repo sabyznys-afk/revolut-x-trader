@@ -13,6 +13,7 @@ from revolut_x_trader.evaluation.event_backtester import EventDrivenBacktester
 from revolut_x_trader.logging_setup import setup_logging
 from revolut_x_trader.market.data_feed import MarketDataFeed
 from revolut_x_trader.research.expectations import ExpectationStore
+from revolut_x_trader.research.service import ResearchService, research_status, source_health
 from revolut_x_trader.risk.guardrails import RiskManager
 from revolut_x_trader.storage.db import Database
 
@@ -74,6 +75,13 @@ def main(argv: list[str] | None = None) -> int:
     p_dp_reset = sub.add_parser("dual-paper-reset", help="Reset ONE paper account (requires exact --confirm)")
     p_dp_reset.add_argument("--account", required=True, choices=["PAPER_LARGE", "PAPER_SMALL"])
     p_dp_reset.add_argument("--confirm", required=True)
+    p_res = sub.add_parser("research-collect", help="Collect news, articles and macro data once (no reasoning model)")
+    p_res.add_argument("--once", action="store_true", help="Default behaviour; kept for clarity")
+    p_resd = sub.add_parser("research-daemon", help="Collect continuously, independently of the trading loop")
+    p_resd.add_argument("--interval", type=int, default=None, help="Seconds (default research.interval_seconds)")
+    p_resd.add_argument("--max-passes", type=int, default=None)
+    sub.add_parser("research-status", help="Collector state, source health counts and stored data")
+    sub.add_parser("research-sources", help="Every configured source with its health")
     p_exp_in = sub.add_parser("expectations-import", help="Record consensus/actual figures from a JSON list you sourced")
     p_exp_in.add_argument("file")
     sub.add_parser("expectations-list", help="Show recorded market expectations and their quality status")
@@ -247,6 +255,30 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "dual-paper-reset":
         acct = dual_paper.reset_account(args.account, args.confirm)
         print(json.dumps({"reset": acct.account_id, "cash_eur": acct.cash_eur}, indent=2))
+        return 0
+
+    if args.command == "research-collect":
+        print(json.dumps(ResearchService(config, db).collect_once(), indent=2))
+        return 0
+
+    if args.command == "research-daemon":
+        interval = args.interval or config.research.interval_seconds
+        print(f"Research collector running every {interval}s (Ctrl+C to stop). It never trades.")
+        try:
+            ResearchService(config, db).run_loop(interval, max_passes=args.max_passes)
+        except RuntimeError as exc:
+            print(json.dumps({"error": str(exc)}, indent=2))
+            return 1
+        except KeyboardInterrupt:
+            print("Research collector stopped.")
+        return 0
+
+    if args.command == "research-status":
+        print(json.dumps(research_status(config, db), indent=2))
+        return 0
+
+    if args.command == "research-sources":
+        print(json.dumps(source_health(config, db), indent=2))
         return 0
 
     if args.command == "expectations-import":

@@ -46,6 +46,7 @@ from revolut_x_trader.models import (
 from revolut_x_trader.news.analyzer import NewsAnalyzer
 from revolut_x_trader.news.collector import NewsCollector
 from revolut_x_trader.risk.guardrails import RiskManager
+from revolut_x_trader.research.service import content_hash, enabled_sources
 from revolut_x_trader.storage.db import Database
 
 
@@ -89,7 +90,7 @@ class DualPaperEngine:
         self.db = db
         self.fx = fx_service or FxRateService(config, db)
         self.market_feed = MarketDataFeed(config, db)
-        self.news_collector = NewsCollector(config, db)
+        self.news_collector = NewsCollector(config, db, sources=enabled_sources(config))
         self.news_analyzer = NewsAnalyzer(config, db)
         self.decision_engine = TradingDecisionEngine(config)
         self.macro_engine = macro_engine or MacroEventEngine(
@@ -1063,6 +1064,7 @@ class DualPaperEngine:
         source_status: dict[str, str] = {}
         if not skip_news_fetch:
             raw_items, source_status = self.news_collector.collect_all()
+            self.db.save_research_items([(i, content_hash(i)) for i in raw_items])
             self.news_analyzer.analyze_items(
                 raw_items, recent_returns_pct=recent_returns, candles_by_pair=candles_by_pair, use_ai=False
             )
