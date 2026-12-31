@@ -76,7 +76,7 @@ class FakeOllama:
     def has_model(self, model_name: str) -> bool:
         return self._available and model_name in self._models
 
-    def generate_json(self, model: str, prompt: str) -> Optional[dict[str, Any]]:
+    def generate_json(self, model: str, prompt: str, schema: Optional[dict[str, Any]] = None) -> Optional[dict[str, Any]]:
         self.calls.append((model, prompt))
         if not self._available or self.payload is None:
             return None

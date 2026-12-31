@@ -55,6 +55,55 @@ COMMITTEE_ROLES = (
 )
 MAX_ABS_SCENARIO_RETURN_PCT = 60.0
 
+
+def _obj(properties: dict[str, Any]) -> dict[str, Any]:
+    return {"type": "object", "properties": properties, "required": list(properties)}
+
+
+def _committee_schema() -> dict[str, Any]:
+    """Constrains the local model's output shape. Without it gemma4 routinely returned one of the
+    six role reviews, so nothing could ever pass. Content is still validated after parsing."""
+    text = {"type": "string"}
+    number = {"type": "number"}
+    strings = {"type": "array", "items": text}
+    stance = {"type": "string", "enum": ["BULLISH", "BEARISH", "NEUTRAL", "CAUTION", "REJECT"]}
+    direction = {"type": "string", "enum": ["BULLISH", "BEARISH", "NEUTRAL", "MIXED"]}
+    impact = _obj({"direction": direction, "impact_score": number, "transmission_note": text, "confidence": number})
+    scenario = _obj({"probability_pct": number, "expected_return_pct": number, "description": text})
+    review = _obj({"stance": stance, "summary": text, "key_point": text})
+    keys: dict[str, Any] = {
+        "what_happened": text, "verified_facts": strings, "interpretations": strings,
+        "speculation_notes": strings, "unknowns": strings, "is_genuinely_new": {"type": "boolean"},
+        "macro_environment": text, "expectations_available": {"type": "boolean"}, "market_expectations": text,
+        "surprise_assessment": text, "first_order_impact": text, "second_order_impact": text,
+        "transmission_channels": strings, "already_priced_in": {"type": "boolean"}, "market_reaction_note": text,
+        "asset_impacts": _obj({a: impact for a in ("BTC", "ETH", "SOL", "XRP")}),
+        "committee_reviews": _obj({r: review for r in COMMITTEE_ROLES}),
+        "cited_sources": strings,
+        "selected_asset": {"type": "string", "enum": ["BTC", "ETH", "SOL", "XRP", "null"]},
+        "committee_decision": {"type": "string", "enum": ["STRONG_BUY", "BUY", "HOLD", "REDUCE", "EXIT", "NO_TRADE"]},
+        "expected_horizon_hours": number, "main_catalyst": text, "thesis_summary": text, "key_risks": strings,
+        "counter_thesis": text, "invalidation_conditions": strings, "ai_confidence": number,
+        "uncertainty_note": text, "scenarios": _obj({"BULL": scenario, "BASE": scenario, "BEAR": scenario}),
+    }
+    return _obj(keys)
+
+
+CHALLENGE_SCHEMA = _obj({
+    "verdict": {"type": "string", "enum": ["APPROVE", "REJECT"]},
+    "reason": {"type": "string"},
+    "strongest_counterargument": {"type": "string"},
+    "priced_in": {"type": "boolean"},
+    "unsupported_claims": {"type": "array", "items": {"type": "string"}},
+})
+
+
+def _keyed_rows(value: Any, key_name: str) -> list[dict[str, Any]]:
+    """Accept either a list of rows or an object keyed by asset/role."""
+    if isinstance(value, dict):
+        return [{**row, key_name: key} for key, row in value.items() if isinstance(row, dict)]
+    return [row for row in value if isinstance(row, dict)] if isinstance(value, list) else []
+
 ASSET_ANALYTICAL_DIMENSIONS: dict[str, list[str]] = {
     "BTC": [
         "global liquidity",
@@ -374,7 +423,8 @@ SECONDARY MARKET CONTEXT (timing/liquidity/risk only — NOT primary signal):
 Method: state what the market expected, how surprising this is, direct then second-order effects,
 whether price already reflects it, the strongest case AGAINST, and what would invalidate the thesis.
 Give one asset_impacts entry for EACH of BTC, ETH, SOL, XRP and all six committee_reviews.
-Select an asset only if you can say why it beats the other three; otherwise selected_asset=null and NO_TRADE.
+Select an asset only if you can say why it beats the other three; otherwise selected_asset="null" and NO_TRADE.
+cited_sources must copy names exactly from "Corroborating sources" above; do not list indicators or market context there.
 """
 
     def analyze_and_decide(
@@ -441,7 +491,7 @@ Select an asset only if you can say why it beats the other three; otherwise sele
             raw_ai = cached["response"]
         elif self.config.ai.enabled and self.ollama.is_available() and self.ollama.has_model(model):
             self.db.set_state("ollama_status", "AVAILABLE")
-            raw_ai = self.ollama.generate_json(model, prompt)
+            raw_ai = self.ollama.generate_json(model, prompt, schema=_committee_schema())
             if isinstance(raw_ai, dict):
                 self.db.increment_state_int("ai_calls_local", 1)
                 self.db.set_ai_cache(cache_key, model, raw_ai)
@@ -464,15 +514,15 @@ Select an asset only if you can say why it beats the other three; otherwise sele
         # Populate structured EventAnalysis from validated AI output
         analysis_errors: list[str] = []
         cited = _str_list(raw_ai.get("cited_sources"), 12)
+        if self.macro_context is not None:
+            # FRED figures are context we supplied: legitimate to mention, but never proof of the event.
+            cited = [c for c in cited if not re.search(r"(?<![a-z])fred(?![a-z])", c, re.IGNORECASE)]
         cited_bad = _validate_citations(cited, event)
         if cited_bad:
             analysis_errors.append(f"Rejected unsupported/fabricated source citation(s): {cited_bad}")
 
         asset_impacts: list[AssetImpactAssessment] = []
-        raw_impacts = raw_ai.get("asset_impacts")
-        for ai_item in raw_impacts if isinstance(raw_impacts, list) else []:
-            if not isinstance(ai_item, dict):
-                continue
+        for ai_item in _keyed_rows(raw_ai.get("asset_impacts"), "asset"):
             asset_sym = str(ai_item.get("asset", "")).upper()
             if asset_sym not in ASSET_ANALYTICAL_DIMENSIONS or any(a.asset == asset_sym for a in asset_impacts):
                 continue
@@ -558,10 +608,7 @@ Select an asset only if you can say why it beats the other three; otherwise sele
         horizon_h = max(1, min(mcfg.max_event_horizon_hours, int(_num(raw_ai.get("expected_horizon_hours"), 24)) or 24))
 
         reviews: list[CommitteeRoleReview] = []
-        raw_reviews = raw_ai.get("committee_reviews")
-        for rv in raw_reviews if isinstance(raw_reviews, list) else []:
-            if not isinstance(rv, dict):
-                continue
+        for rv in _keyed_rows(raw_ai.get("committee_reviews"), "role"):
             role = str(rv.get("role", ""))
             stance = str(rv.get("stance", "NEUTRAL")).upper()
             if role in COMMITTEE_ROLES and not any(r.role == role for r in reviews):
@@ -723,7 +770,7 @@ Select an asset only if you can say why it beats the other three; otherwise sele
         cached = self.db.get_ai_cache(key)
         raw = cached["response"] if cached else None
         if raw is None and self.ollama.is_available() and self.ollama.has_model(model):
-            raw = self.ollama.generate_json(model, prompt)
+            raw = self.ollama.generate_json(model, prompt, schema=CHALLENGE_SCHEMA)
             if isinstance(raw, dict):
                 self.db.increment_state_int("ai_calls_local", 1)
                 self.db.set_ai_cache(key, model, raw)

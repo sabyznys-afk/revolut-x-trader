@@ -89,6 +89,23 @@ def test_incomplete_or_malformed_committee_output_is_no_trade(tmp_path, mutate):
     assert thesis.committee_decision == "NO_TRADE"
 
 
+def test_object_keyed_model_output_is_accepted(tmp_path):
+    """The schema sent to Ollama returns impacts and reviews keyed by asset and role."""
+    cfg, db, _ = _setup(tmp_path)
+    payload = _valid_ai_payload()
+    payload["asset_impacts"] = {r.pop("asset"): r for r in payload["asset_impacts"]}
+    payload["committee_reviews"] = {r.pop("role"): r for r in payload["committee_reviews"]}
+    engine = MacroEventEngine(cfg, db, ollama_client=FakeOllama(payload=payload))  # type: ignore[arg-type]
+    _, thesis = engine.analyze_and_decide(_confirmed_event(), {}, {}, round_trip_cost_pct=0.25)
+    assert thesis.committee_decision == "BUY" and len(thesis.committee_reviews) == 6
+
+
+def test_market_data_feeds_do_not_become_events(tmp_path):
+    cfg, db, _ = _setup(tmp_path)
+    item = _item("1.0585 USD = 1 EUR ECB Reference rate", "fx").model_copy(update={"source_name": "ECB FX Reference"})
+    assert NewsAnalyzer(cfg, db).analyze_items([item], use_ai=False) == []
+
+
 def _open_position(tmp_path):
     cfg, db, fx = _setup(tmp_path)
     cfg.market.allow_public_ohlcv_warmup = False

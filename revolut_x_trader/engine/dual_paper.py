@@ -1077,7 +1077,7 @@ class DualPaperEngine:
             rank = {"HIGH": 2, "MEDIUM": 1, "LOW": 0}
             queue = sorted(
                 (e for e in news_events if e.confirmed and not e.retracted and not e.timestamp_estimated),
-                key=lambda e: (e.highest_tier == "official", rank[e.expected_impact], e.published_at or e.occurred_at),
+                key=lambda e: (rank[e.expected_impact], e.highest_tier == "official", e.published_at or e.occurred_at),
                 reverse=True,
             )
             budget = self.config.dual_paper.macro_engine.max_new_analyses_per_cycle

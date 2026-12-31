@@ -10,6 +10,7 @@ class NewsFeedSource:
     categories: list[str] = field(default_factory=list)
     fallback_urls: list[str] = field(default_factory=list)
     feed_format: str = "rss"  # "rss" | "worldbank_json"
+    data_only: bool = False  # market data published as a feed: never an "event"
 
 
 # All endpoints validated live (HTTP 200) on 2026-12-31.
@@ -37,6 +38,7 @@ NEWS_SOURCES: list[NewsFeedSource] = [
         tier="official",
         reliability_weight=0.95,
         categories=["fx", "usd", "macro"],
+        data_only=True,
     ),
     NewsFeedSource(
         name="Bank of England",

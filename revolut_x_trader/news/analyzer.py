@@ -12,9 +12,12 @@ import httpx
 from revolut_x_trader.config import AppConfig
 from revolut_x_trader.market.indicators import atr as calc_atr
 from revolut_x_trader.models import Candle, NewsEvent, NewsItem, utc_now_iso
+from revolut_x_trader.news.sources import NEWS_SOURCES
 from revolut_x_trader.storage.db import Database
 
 logger = logging.getLogger("revolut_x_trader.news.analyzer")
+
+_DATA_ONLY_SOURCES = {s.name for s in NEWS_SOURCES if s.data_only}
 
 _STOPWORDS = {
     "the", "and", "for", "with", "that", "this", "from", "into", "over", "after",
@@ -313,7 +316,9 @@ class OllamaClient:
             return True
         return any(m == model_name or m.startswith(model_name + ":") for m in self._models)
 
-    def generate_json(self, model: str, prompt: str, max_retries: int = 1) -> Optional[dict[str, Any]]:
+    def generate_json(
+        self, model: str, prompt: str, max_retries: int = 1, schema: Optional[dict[str, Any]] = None
+    ) -> Optional[dict[str, Any]]:
         if not self.is_available() or not self.has_model(model):
             return None
         for attempt in range(max_retries + 1):
@@ -325,7 +330,7 @@ class OllamaClient:
                             "model": model,
                             "prompt": prompt,
                             "stream": False,
-                            "format": "json",
+                            "format": schema or "json",
                             "think": False,
                             "options": {"temperature": 0.1, **({"num_ctx": self.num_ctx} if self.num_ctx else {})},
                         },
@@ -396,6 +401,7 @@ class NewsAnalyzer:
         candles_by_pair: Optional[dict[str, list[Candle]]] = None,
         use_ai: bool = True,
     ) -> list[NewsEvent]:
+        items = [i for i in items if i.source_name not in _DATA_ONLY_SOURCES]
         clusters = cluster_news_items(items, window_hours=self.config.news.cluster_window_hours)
         since = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat()
         recent = self.db.list_recent_news_events(since, limit=1000)
