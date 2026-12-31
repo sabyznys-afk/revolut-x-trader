@@ -63,7 +63,7 @@ class TradingDecisionEngine:
             regime=regime,  # type: ignore[arg-type]
             confidence=confidence,
             summary=summary,
-            pair_regimes=pair_regimes,
+            pair_regimes=dict(pair_regimes),
             correlations=correlations,
         )
 

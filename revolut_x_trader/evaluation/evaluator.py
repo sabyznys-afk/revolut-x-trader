@@ -95,7 +95,7 @@ class PerformanceEvaluator:
             report = EvaluationReport(
                 subject_type="PREDICTION",
                 subject_id=pred["id"],
-                outcome=outcome,
+                outcome="CORRECT" if correct else "INCORRECT",
                 metrics={
                     "pair": pred["pair"],
                     "predicted_direction": direction,

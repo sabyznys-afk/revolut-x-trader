@@ -312,7 +312,7 @@ def parse_exchange_order_rows(rows: list[str], default_source: str = "history") 
                     filled_qty=filled_qty,
                     remaining_qty=round(remaining, 8) if remaining is not None else None,
                     avg_fill_price=price if filled_qty > 0 else None,
-                    fee_quote=parse_number(fee_m.group(1)) if fee_m else 0.0,
+                    fee_quote=(parse_number(fee_m.group(1)) or 0.0) if fee_m else 0.0,
                     status=status,  # type: ignore[arg-type]
                     raw_text=line[:300],
                 )
