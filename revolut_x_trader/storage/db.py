@@ -15,6 +15,7 @@ from revolut_x_trader.models import (
     FxRate,
     InvestmentThesis,
     MarketExpectationObservation,
+    MarketObservation,
     MarketSnapshot,
     NewsEvent,
     NewsItem,
@@ -139,6 +140,21 @@ CREATE TABLE IF NOT EXISTS research_dossiers (
     content_hash TEXT NOT NULL,
     payload_json TEXT NOT NULL,
     PRIMARY KEY (event_id, revision, content_hash)
+);
+
+CREATE TABLE IF NOT EXISTS social_posts (
+    post_id TEXT PRIMARY KEY,
+    created_at TEXT NOT NULL,
+    payload_json TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS market_observations (
+    metric TEXT NOT NULL,
+    asset TEXT NOT NULL DEFAULT '',
+    observed_at TEXT NOT NULL,
+    source TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    PRIMARY KEY (metric, asset, observed_at, source)
 );
 
 CREATE TABLE IF NOT EXISTS market_expectations (
@@ -1177,6 +1193,37 @@ class Database:
     def count_research_dossiers(self) -> int:
         with self.connect() as conn:
             return int(conn.execute("SELECT COUNT(*) FROM research_dossiers").fetchone()[0])
+
+    # --- social posts and market observations -------------------------------
+    def save_social_posts(self, rows: list[dict[str, Any]]) -> int:
+        with self.connect() as conn:
+            before = conn.total_changes
+            conn.executemany(
+                "INSERT OR IGNORE INTO social_posts(post_id, created_at, payload_json) VALUES (?, ?, ?)",
+                [(r["post_id"], r["created_at"], json.dumps(r)) for r in rows],
+            )
+            return conn.total_changes - before
+
+    def list_social_posts(self, limit: int = 100) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute("SELECT payload_json FROM social_posts ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
+        return [json.loads(r["payload_json"]) for r in rows]
+
+    def count_social_posts(self) -> int:
+        with self.connect() as conn:
+            return int(conn.execute("SELECT COUNT(*) FROM social_posts").fetchone()[0])
+
+    def save_market_observation(self, obs: MarketObservation) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                "INSERT OR IGNORE INTO market_observations(metric, asset, observed_at, source, payload_json) VALUES (?, ?, ?, ?, ?)",
+                (obs.metric, obs.asset or "", obs.observed_at, obs.source, obs.model_dump_json()),
+            )
+
+    def list_market_observations(self, limit: int = 500) -> list[MarketObservation]:
+        with self.connect() as conn:
+            rows = conn.execute("SELECT payload_json FROM market_observations ORDER BY observed_at DESC LIMIT ?", (limit,)).fetchall()
+        return [MarketObservation.model_validate_json(r["payload_json"]) for r in rows]
 
     # --- recorded market expectations ---------------------------------------
     def save_expectation(self, obs: MarketExpectationObservation) -> None:

@@ -88,7 +88,27 @@ class NewsConfig(BaseModel):
     already_reacted_atr_multiplier: float = 1.5
 
 
+class XConfig(BaseModel):
+    enabled: bool = False  # reads are billed per post, so this is opt-in even with a token set
+    token_env: str = "X_API_BEARER_TOKEN"
+    queries: list[str] = Field(default_factory=lambda: [
+        "(bitcoin OR $BTC) (ETF OR institutional OR regulation) -is:retweet lang:en",
+        "(ethereum OR $ETH OR solana OR $SOL OR XRP) (exploit OR outage OR upgrade OR lawsuit) -is:retweet lang:en",
+        "(\"Federal Reserve\" OR FOMC OR ECB) (rate OR inflation) -is:retweet lang:en",
+        "(sanctions OR tariffs OR escalation) (markets OR oil) -is:retweet lang:en",
+        "(exchange) (hack OR halted OR withdrawals) (crypto OR bitcoin) -is:retweet lang:en",
+    ])
+    official_accounts: list[str] = Field(default_factory=lambda: ["federalreserve", "ecb", "SECGov", "CFTC", "USTreasury"])
+    analyst_accounts: list[str] = Field(default_factory=list)
+    influencer_accounts: list[str] = Field(default_factory=list)
+    max_results: int = 25
+    max_pages_per_query: int = 1
+    max_posts_per_day: int = 500
+    usd_per_post_read: float = 0.005  # X pay-per-use list price; check before relying on it
+
+
 class ResearchConfig(BaseModel):
+    x: XConfig = Field(default_factory=XConfig)
     interval_seconds: int = 300
     disabled_sources: list[str] = Field(default_factory=list)
     max_article_events_per_cycle: int = 5

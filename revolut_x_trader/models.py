@@ -679,6 +679,19 @@ class MarketExpectationObservation(BaseModel):
     quality_status: str = ""
 
 
+class MarketObservation(BaseModel):
+    """One sourced broader-market figure. Never estimated by code or model."""
+
+    metric: str
+    value: float
+    unit: str
+    source: str
+    observed_at: str
+    asset: Optional[str] = None
+    retrieved_at: str = Field(default_factory=utc_now_iso)
+    max_age_hours: float = 36.0
+
+
 class EventAnalysis(BaseModel):
     id: str = Field(default_factory=lambda: new_id("evan"))
     event_id: str

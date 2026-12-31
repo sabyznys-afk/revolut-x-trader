@@ -18,6 +18,7 @@ from revolut_x_trader.news.analyzer import NewsAnalyzer
 from revolut_x_trader.news.collector import NewsCollector
 from revolut_x_trader.news.evidence import EvidenceFetcher
 from revolut_x_trader.news.sources import NEWS_SOURCES, NewsFeedSource
+from revolut_x_trader.research.social_x import XConnector
 from revolut_x_trader.storage.db import Database
 
 logger = logging.getLogger("revolut_x_trader.research")
@@ -50,6 +51,7 @@ class ResearchService:
         self.analyzer = analyzer or NewsAnalyzer(config, db)
         self.evidence = evidence_fetcher or EvidenceFetcher(db)
         self.macro = macro_context or MacroContextService(db)
+        self.social = XConnector(config, db)
 
     def collect_once(self) -> dict[str, Any]:
         """One collection pass. Each stage is isolated so an outage degrades, never aborts."""
@@ -72,6 +74,9 @@ class ResearchService:
         events = stage("verify", lambda: self.analyzer.analyze_items(items, use_ai=False)) or []
         summary["events"] = len(events)
         summary["excerpts"] = stage("articles", lambda: self._prefetch_evidence(events)) or 0
+        social = stage("x", self.social.collect) or {}
+        summary["x_state"] = social.get("state", "ERROR")
+        summary["x_new_posts"] = social.get("new_posts", 0)
         indicators = stage("macro", self.macro.get)
         summary["macro_indicators"] = len((indicators or {}).get("indicators", {}))
         summary["finished_at"] = utc_now_iso()
@@ -152,4 +157,5 @@ def research_status(config: AppConfig, db: Database) -> dict[str, Any]:
         "failing": [{"name": r["name"], "error": r["last_error"]} for r in rows if r["state"] == "FAILING"],
         "stored_items": db.count_research_items(),
         "stored_dossiers": db.count_research_dossiers(),
+        "x": XConnector(config, db).status(),
     }

@@ -13,6 +13,8 @@ from revolut_x_trader.evaluation.event_backtester import EventDrivenBacktester
 from revolut_x_trader.logging_setup import setup_logging
 from revolut_x_trader.market.data_feed import MarketDataFeed
 from revolut_x_trader.research.expectations import ExpectationStore
+from revolut_x_trader.research.market_data import current_observations, import_observations
+from revolut_x_trader.research.social_x import XConnector
 from revolut_x_trader.research.service import ResearchService, research_status, source_health
 from revolut_x_trader.risk.guardrails import RiskManager
 from revolut_x_trader.storage.db import Database
@@ -85,6 +87,10 @@ def main(argv: list[str] | None = None) -> int:
     p_exp_in = sub.add_parser("expectations-import", help="Record consensus/actual figures from a JSON list you sourced")
     p_exp_in.add_argument("file")
     sub.add_parser("expectations-list", help="Show recorded market expectations and their quality status")
+    p_obs = sub.add_parser("observations-import", help="Record sourced gold/flow/derivatives figures from a JSON list")
+    p_obs.add_argument("file")
+    sub.add_parser("observations-list", help="Show sourced market observations, freshness and what is missing")
+    sub.add_parser("x-status", help="Optional X connector state, usage and estimated cost")
     p_export = sub.add_parser("export-dashboard-pages", help="Export sanitized read-only dashboard snapshot to docs/ for GitHub Pages")
     p_export.add_argument("--out-dir", default=None)
 
@@ -288,6 +294,18 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "expectations-list":
         print(json.dumps([o.model_dump() for o in db.list_expectations()], indent=2))
+        return 0
+
+    if args.command == "observations-import":
+        print(json.dumps([o.model_dump() for o in import_observations(db, Path(args.file))], indent=2))
+        return 0
+
+    if args.command == "observations-list":
+        print(json.dumps(current_observations(db), indent=2))
+        return 0
+
+    if args.command == "x-status":
+        print(json.dumps(XConnector(config, db).status(), indent=2))
         return 0
 
     if args.command == "export-dashboard-pages":
