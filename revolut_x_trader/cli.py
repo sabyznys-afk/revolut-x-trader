@@ -220,7 +220,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "eval-events":
-        events = db.list_news_events(limit=500)
+        events = db.list_recent_news_events("1970-01-01", limit=100000)
+        theses = db.list_investment_theses(limit=100000)
         feed = MarketDataFeed(config, db)
         quote = args.quote.upper()
         candles_by_pair = {p: feed.fetch_public_ohlcv_warmup(p) for p in config.dual_paper.pairs if p.endswith(f"-{quote}")}
@@ -232,8 +233,11 @@ def main(argv: list[str] | None = None) -> int:
             fx_spread_bps=config.dual_paper.fx.fx_spread_bps,
             hold_hours=args.hold_hours,
             starting_capital_eur=config.dual_paper.accounts["PAPER_LARGE"].starting_capital_eur,
+            stop_atr_multiplier=config.strategy.stop_loss_atr_multiplier,
         )
-        print(json.dumps(bt.evaluate(events, candles_by_pair, quote_currency=quote), indent=2))
+        report = bt.evaluate(events, candles_by_pair, quote_currency=quote, theses=theses)
+        report["price_data_source"] = "Kraken public OHLC (research only; not Revolut X observations), about 30 days of hourly bars."
+        print(json.dumps(report, indent=2))
         return 0
 
     if args.command == "dual-paper-reset":

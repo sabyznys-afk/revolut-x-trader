@@ -41,6 +41,7 @@ from revolut_x_trader.market.fx import FxRateService
 from revolut_x_trader.models import (
     Candle,
     FxRate,
+    InvestmentThesis,
     MarketSnapshot,
     NewsEvent,
     NewsItem,
@@ -530,7 +531,20 @@ def test_17_zero_lookahead_event_backtester_and_ema200_walkforward():
         Candle(pair="BTC-EUR", timestamp=103600, open=106.0, high=112.0, low=105.0, close=110.0, volume=30.0),  # first strictly after
         Candle(pair="BTC-EUR", timestamp=190000, open=110.0, high=115.0, low=109.0, close=114.0, volume=25.0),
     ]
-    res = bt.evaluate([ev], {"BTC-EUR": candles}, quote_currency="EUR")
+    # Bullish sentiment alone is NOT a decision: without a recorded committee thesis, no trade.
+    no_thesis = bt.evaluate([ev], {"BTC-EUR": candles}, quote_currency="EUR")
+    assert no_thesis["evaluable"] is False and no_thesis["trades"] == [] and no_thesis["missing_data"]
+    assert no_thesis["price_only_event_reaction_study"]["rows"][0]["first_bar_ts"] == 103600
+
+    thesis = InvestmentThesis(
+        event_id="ev_bt", analysis_id="an_bt", correlated_event_cluster="bt1", selected_asset="BTC", pair="BTC-EUR",
+        committee_decision="BUY", action_direction="BUY", status="ACTIVE", created_at=t_pub,
+        expires_at=datetime.fromtimestamp(300000, tz=timezone.utc).isoformat(),
+        bull_scenario=ScenarioForecast(label="BULL", probability_pct=50, expected_return_pct=50.0, description="b"),
+        base_scenario=ScenarioForecast(label="BASE", probability_pct=30, expected_return_pct=1.0, description="m"),
+        bear_scenario=ScenarioForecast(label="BEAR", probability_pct=20, expected_return_pct=-2.0, description="s"),
+    )
+    res = bt.evaluate([ev], {"BTC-EUR": candles}, quote_currency="EUR", theses=[thesis])
     assert res["evaluable"] is True and res["look_ahead_bias_free"] is True
     assert res["trades"][0]["entry_bar_ts"] == 103600  # strictly after publication 100000
     assert res["trades"][0]["entry_fee_eur"] > 0 and res["trades"][0]["exit_fee_eur"] > 0
