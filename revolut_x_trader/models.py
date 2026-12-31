@@ -98,6 +98,7 @@ class NewsItem(BaseModel):
     origin_attribution: Optional[str] = None
     is_correction: bool = False
     is_retraction: bool = False
+    timestamp_estimated: bool = False
     categories: list[str] = Field(default_factory=list)
 
 
@@ -153,6 +154,8 @@ class NewsEvent(BaseModel):
     reaction_in_atrs: Optional[float] = None
     opportunity_summary: str = ""
     ai_model_used: str = "deterministic"
+    revised_at: Optional[str] = None
+    timestamp_estimated: bool = False  # True when the source gave no publication time
 
 
 class TechnicalAnalysis(BaseModel):
@@ -423,7 +426,12 @@ class BrowserJob(BaseModel):
     order_id: Optional[str] = None
     payload: dict[str, Any] = Field(default_factory=dict)
     script_path: str
-    status: Literal["PENDING", "COMPLETED", "FAILED"] = "PENDING"
+    status: Literal[
+        "PENDING", "EXPORTED", "EXECUTING", "COMPLETED", "INGESTED", "VALIDATED", "FAILED", "EXPIRED"
+    ] = "PENDING"
+    expires_at: Optional[str] = None
+    claimed_at: Optional[str] = None
+    history: list[dict[str, str]] = Field(default_factory=list)
     result: Optional[dict[str, Any]] = None
     error: Optional[str] = None
     created_at: str = Field(default_factory=utc_now_iso)
@@ -582,6 +590,10 @@ class PaperDecisionRecord(BaseModel):
         "SKIPPED_INCOMPLETE_SNAPSHOT",
         "SKIPPED_CORRELATED_EXPOSURE",
         "SKIPPED_AI_UNAVAILABLE",
+        "SKIPPED_DUPLICATE_EVENT",
+        "SKIPPED_PRICED_IN",
+        "SKIPPED_THESIS_EXPIRED",
+        "SKIPPED_EMERGENCY_STOP",
         "NO_TRADE",
         "NO_SIGNAL",
     ]
@@ -610,6 +622,7 @@ class PaperEquityPoint(BaseModel):
     drawdown_pct: float
     fx_available: bool = True
     fx_rate_used: Optional[float] = None
+    prices_fresh: bool = True
 
 
 # --- Phase 3.2: Macro & Geopolitical Event Intelligence Models ---
@@ -714,6 +727,9 @@ class InvestmentThesis(BaseModel):
     model_used: str = "unavailable"
     prompt_version: str = "macro_committee_v1"
     expires_at: Optional[str] = None
+    event_revision: int = 1
+    reference_price: Optional[float] = None  # observed price when the thesis was formed
+    challenge: Optional[dict[str, Any]] = None  # independent red-team pass
     created_at: str = Field(default_factory=utc_now_iso)
 
     @model_validator(mode="after")

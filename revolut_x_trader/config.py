@@ -16,6 +16,9 @@ class BrowserConfig(BaseModel):
     portfolio_cache_ttl_seconds: int = 120
     require_pair_match: bool = True
     halt_on_ui_drift: bool = True
+    job_ttl_seconds: int = 600          # unclaimed jobs expire (never executed late)
+    job_lease_seconds: int = 300        # claimed jobs with no result expire
+    worker_wait_seconds: int = 180      # how long a runner tick waits for the worker
 
 
 class LiveTradingConfig(BaseModel):
@@ -172,6 +175,11 @@ class MacroEngineConfig(BaseModel):
     prompt_version: str = "macro_committee_v1"
     min_ai_confidence: float = 0.50
     min_source_reliability: float = 0.70
+    entry_window_hours: int = 6              # a thesis may only be entered this soon after forming
+    max_new_analyses_per_cycle: int = 3      # bounds local reasoning time per tick
+    require_independent_challenge: bool = True
+    reasoning_timeout_seconds: int = 420
+    reasoning_num_ctx: int = 12288
 
 
 class DualPaperConfig(BaseModel):

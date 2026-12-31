@@ -1,6 +1,7 @@
 import json
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Optional
 
 from revolut_x_trader.browser.parsers import parse_order_preview, parse_snapshot_payload
@@ -17,6 +18,7 @@ from revolut_x_trader.browser.scripts import (
 from revolut_x_trader.browser.selectors import SelectorRegistry, check_ui_drift
 from revolut_x_trader.config import AppConfig
 from revolut_x_trader.engine.lifecycle import OrderLifecycleManager
+from revolut_x_trader.market.quality import CLOCK_SKEW_SECONDS, check_snapshot, parse_iso
 from revolut_x_trader.models import (
     BrowserJob,
     MarketSnapshot,
@@ -81,6 +83,14 @@ class OrderPreviewValidator:
         return (len(errors) == 0, errors)
 
 
+MARKET_JOB_TYPES = ("market_snapshot", "multi_pair_scan")
+OPEN_JOB_STATUSES = ("PENDING", "EXPORTED", "EXECUTING")
+
+
+class JobStateError(ValueError):
+    """A result was offered for a job that may no longer accept one (replay, expired, failed)."""
+
+
 class BrowserJobQueue:
     """File + SQLite queue connecting local Python scripts to Antigravity's native webview_browser."""
 
@@ -91,7 +101,8 @@ class BrowserJobQueue:
         self.pending_dir = self.queue_dir / "pending"
         self.completed_dir = self.queue_dir / "completed"
         self.failed_dir = self.queue_dir / "failed"
-        for d in (self.pending_dir, self.completed_dir, self.failed_dir):
+        self.inbox_dir = self.queue_dir / "inbox"
+        for d in (self.pending_dir, self.completed_dir, self.failed_dir, self.inbox_dir):
             d.mkdir(parents=True, exist_ok=True)
         self.selectors = SelectorRegistry(config.resolve_path(config.browser.selectors_file))
         self.reconciler = PortfolioReconciler(db, required_landmarks=self.selectors.required_health_landmarks)
@@ -119,17 +130,191 @@ class BrowserJobQueue:
             payload=payload or {},
             script_path=str(script_path),
             status="PENDING",
+            expires_at=(datetime.now(timezone.utc) + timedelta(seconds=self.config.browser.job_ttl_seconds)).isoformat(),
         )
+        self._mark(job, "PENDING")
+        self._mark(job, "EXPORTED")
         meta_path.write_text(job.model_dump_json(indent=2), encoding="utf-8")
         self.db.save_browser_job(job)
         return job
+
+    # --- Lifecycle: PENDING -> EXPORTED -> EXECUTING -> COMPLETED -> INGESTED -> VALIDATED ---
+    @staticmethod
+    def _mark(job: BrowserJob, status: str, note: str = "") -> None:
+        job.status = status  # type: ignore[assignment]
+        entry = {"status": status, "at": utc_now_iso()}
+        if note:
+            entry["note"] = note[:200]
+        job.history.append(entry)
+
+    def inbox_path(self, job_id: str) -> Path:
+        return self.inbox_dir / f"{job_id}.json"
+
+    def _retire_files(self, job_id: str) -> None:
+        """Move a closed job's script out of pending/ so it can never be executed later."""
+        script = self.pending_dir / f"{job_id}.js"
+        if script.exists():
+            script.replace(self.failed_dir / f"{job_id}.js")
+        (self.pending_dir / f"{job_id}.json").unlink(missing_ok=True)
+
+    def _close(self, job: BrowserJob, status: str, error: str) -> None:
+        self._mark(job, status, error)
+        job.error = error
+        job.completed_at = utc_now_iso()
+        self.db.save_browser_job(job)
+        self._retire_files(job.id)
+        self.db.log_event("browser", f"Browser job {job.id} {status}: {error}", level="WARNING")
+
+    def expire_stale_jobs(self, now: Optional[datetime] = None) -> list[str]:
+        now = now or datetime.now(timezone.utc)
+        expired: list[str] = []
+        for job in self.db.list_browser_jobs(200, statuses=OPEN_JOB_STATUSES):
+            if job.status == "EXECUTING":
+                if self.inbox_path(job.id).exists():
+                    continue  # result delivered, waiting for ingest
+                deadline = parse_iso(job.claimed_at or job.created_at) + timedelta(seconds=self.config.browser.job_lease_seconds)
+                reason = "Worker claimed the job but delivered no result within the lease."
+            else:
+                deadline = parse_iso(job.expires_at) if job.expires_at else parse_iso(job.created_at) + timedelta(seconds=self.config.browser.job_ttl_seconds)
+                reason = "No browser worker claimed the job before it expired."
+            if now >= deadline:
+                self._close(job, "EXPIRED", reason)
+                expired.append(job.id)
+        # Orphan scripts (job closed or unknown) must not linger where the worker looks.
+        for script in self.pending_dir.glob("*.js"):
+            known = self.db.get_browser_job(script.stem)
+            if known is None or known.status not in OPEN_JOB_STATUSES:
+                self._retire_files(script.stem)
+        return expired
+
+    def claim_next(self) -> Optional[dict[str, Any]]:
+        """Called by the Antigravity worker: take the oldest open market-observation job."""
+        self.expire_stale_jobs()
+        waiting = self.db.list_browser_jobs(200, statuses=("PENDING", "EXPORTED"))
+        for job in reversed(waiting):
+            if job.job_type not in (*MARKET_JOB_TYPES, "health_check"):
+                continue  # order/portfolio jobs are never auto-dispatched by the paper worker
+            if not self.db.transition_browser_job(job.id, ("PENDING", "EXPORTED"), "EXECUTING"):
+                continue
+            job.claimed_at = utc_now_iso()
+            self._mark(job, "EXECUTING")
+            self.db.save_browser_job(job)
+            self.db.set_state("browser_worker_last_claim", job.claimed_at)
+            return {
+                "job_id": job.id,
+                "job_type": job.job_type,
+                "pairs": job.payload.get("pairs") or [job.pair],
+                "script_path": job.script_path,
+                "write_result_to": str(self.inbox_path(job.id)),
+                "expires_in_seconds": self.config.browser.job_lease_seconds,
+            }
+        return None
+
+    def fail_job(self, job_id: str, error: str) -> bool:
+        job = self.db.get_browser_job(job_id)
+        if not job or job.status not in OPEN_JOB_STATUSES:
+            return False
+        self._close(job, "FAILED", error or "Worker reported failure.")
+        return True
+
+    def process_inbox(self) -> list[dict[str, Any]]:
+        """Ingest every result file the worker has delivered."""
+        summaries: list[dict[str, Any]] = []
+        for path in sorted(self.inbox_dir.glob("*.json")):
+            job_id = path.stem
+            try:
+                result = json.loads(path.read_text(encoding="utf-8-sig"))
+                if not isinstance(result, dict):
+                    raise ValueError("result is not a JSON object")
+            except (ValueError, OSError) as exc:
+                if datetime.now(timezone.utc).timestamp() - path.stat().st_mtime < 5:
+                    continue  # probably still being written
+                self.fail_job(job_id, f"Worker result is not valid JSON: {exc}")
+                path.replace(self.failed_dir / f"{job_id}.invalid.json")
+                continue
+            if self.db.get_browser_job(job_id) is None:
+                path.replace(self.failed_dir / f"{job_id}.unknown.json")
+                self.db.log_event("browser", f"Discarded result for unknown job {job_id}", level="WARNING")
+                continue
+            try:
+                summaries.append(self.ingest_result(job_id, result))
+            except JobStateError as exc:
+                summaries.append({"job_id": job_id, "error": str(exc)})
+                path.replace(self.failed_dir / f"{job_id}.rejected.json")
+                continue
+            path.unlink(missing_ok=True)
+        return summaries
+
+    def worker_status(self) -> dict[str, Any]:
+        self.expire_stale_jobs()
+        jobs = self.db.list_browser_jobs(500)
+        counts: dict[str, int] = {}
+        for j in jobs:
+            counts[j.status] = counts.get(j.status, 0) + 1
+        open_jobs = [j for j in jobs if j.status in OPEN_JOB_STATUSES]
+        return {
+            "job_counts": counts,
+            "open_jobs": [
+                {"job_id": j.id, "status": j.status, "created_at": j.created_at, "script_path": j.script_path, "write_result_to": str(self.inbox_path(j.id))}
+                for j in open_jobs
+            ],
+            "pending_dir": str(self.pending_dir),
+            "inbox_dir": str(self.inbox_dir),
+            "last_worker_claim": self.db.get_state("browser_worker_last_claim", "") or None,
+            "last_validated_scan_at": self.db.get_state("last_validated_scan_at", "") or None,
+        }
+
+    def _accept_snapshot(
+        self, raw_snap: dict[str, Any], job: Optional[BrowserJob], local_drift: bool
+    ) -> tuple[Optional[MarketSnapshot], str]:
+        """Return (snapshot, "") only for a genuine, current, complete observation of the right pair."""
+        pair = str(raw_snap.get("pair") or "").upper().strip()
+        if not pair:
+            return None, "Snapshot has no pair."
+        if job:
+            wanted = [str(p).upper() for p in (job.payload.get("pairs") or [job.pair])]
+            if pair not in wanted:
+                return None, f"Pair {pair} was not requested by job {job.id}."
+        if raw_snap.get("pair_matched") is False:
+            return None, "Displayed pair did not match the requested pair."
+        for field in ("displayed_pair", "ticker_heading_text"):
+            shown = str(raw_snap.get(field) or "").upper()
+            if shown and pair not in shown:
+                return None, f"{field} does not show {pair}."
+        url = str(raw_snap.get("url") or "").upper()
+        if url and not url.split("?")[0].rstrip("/").endswith(f"/TRADE/{pair}"):
+            return None, f"Observation URL is not the {pair} trade page."
+        if not raw_snap.get("timestamp"):
+            return None, "Snapshot has no observation timestamp."
+        snap = parse_snapshot_payload(raw_snap, ui_drift_detected=local_drift)
+        max_age = self.config.dual_paper.macro_engine.max_snapshot_age_seconds
+        ok, _, reason = check_snapshot(snap, max_age, require_bid_ask=True)
+        if not ok:
+            return None, reason
+        if job and (parse_iso(job.created_at) - parse_iso(snap.timestamp)).total_seconds() > CLOCK_SKEW_SECONDS:
+            return None, "Observation predates the job (replayed or reused result)."
+        return snap, ""
 
     def ingest_result(self, job_id: Optional[str], result: dict[str, Any]) -> dict[str, Any]:
         """Deterministically parse & persist browser script output and advance lifecycle state machine."""
         job = self.db.get_browser_job(job_id) if job_id else None
         job_type = str(result.get("job_type") or (job.job_type if job else ""))
         linked_order_id = job.order_id if job else result.get("order_id")
-        summary: dict[str, Any] = {"job_id": job_id, "job_type": job_type, "ingested": []}
+        summary: dict[str, Any] = {"job_id": job_id, "job_type": job_type, "ingested": [], "rejected": {}}
+
+        if job:
+            if job.status not in OPEN_JOB_STATUSES:
+                raise JobStateError(f"Job {job.id} is {job.status}; it cannot accept another result.")
+            if job.job_type in MARKET_JOB_TYPES:
+                lease_from = job.claimed_at or job.created_at
+                age = (datetime.now(timezone.utc) - parse_iso(lease_from)).total_seconds()
+                limit = self.config.browser.job_lease_seconds if job.claimed_at else self.config.browser.job_ttl_seconds
+                if age > limit:
+                    self._close(job, "EXPIRED", "Result arrived after the job deadline.")
+                    raise JobStateError(f"Job {job.id} expired before its result arrived.")
+                if result.get("job_type") not in (None, job.job_type):
+                    self._close(job, "FAILED", f"Result job_type {result.get('job_type')} does not match {job.job_type}.")
+                    raise JobStateError(f"Job type mismatch for {job.id}.")
 
         # Update browser auth & session state
         if result.get("session_expired"):
@@ -159,37 +344,31 @@ class BrowserJobQueue:
             max_slippage_pct=self.config.live_risk_limits.max_slippage_pct,
         )
 
-        if job_type == "market_snapshot" and isinstance(result.get("snapshot"), dict):
-            raw_snap = result["snapshot"]
-            if isinstance(raw_snap.get("landmarks"), dict):
-                drift = check_ui_drift(raw_snap["landmarks"], self.selectors.required_health_landmarks)
-                drift_detected = drift["ui_drift_detected"]
-                self.db.set_state("ui_drift_detected", "true" if drift_detected else "false")
-                self.db.set_state("ui_drift_details", json.dumps(drift))
-                summary["drift"] = drift
-            snap = parse_snapshot_payload(raw_snap, ui_drift_detected=drift_detected)
-            self.db.save_market_snapshot(snap)
-            self.db.set_state("browser_authenticated", "true" if snap.authenticated else "false")
-            self.db.set_state("browser_last_url", snap.raw_url)
-            summary["ingested"].append(snap.pair)
-
-        elif job_type == "multi_pair_scan" and isinstance(result.get("snapshots"), list):
+        if job_type in MARKET_JOB_TYPES:
+            if job_type == "market_snapshot":
+                raws = [result["snapshot"]] if isinstance(result.get("snapshot"), dict) else []
+            else:
+                raws = list(result.get("snapshots") or [])
             any_drift = False
             any_auth = False
-            for raw_snap in result["snapshots"]:
+            for raw_snap in raws:
+                if not isinstance(raw_snap, dict):
+                    continue
+                pair = str(raw_snap.get("pair") or "?").upper()
                 local_drift = False
                 if isinstance(raw_snap.get("landmarks"), dict):
                     d = check_ui_drift(raw_snap["landmarks"], self.selectors.required_health_landmarks)
                     local_drift = d["ui_drift_detected"]
                     any_drift = any_drift or local_drift
-                    summary.setdefault("drift_by_pair", {})[raw_snap.get("pair", "")] = d
-                snap = parse_snapshot_payload(raw_snap, ui_drift_detected=local_drift)
-                if snap.last_price > 0:
-                    self.db.save_market_snapshot(snap)
-                    summary["ingested"].append(snap.pair)
-                any_auth = any_auth or snap.authenticated
-                if snap.raw_url:
-                    self.db.set_state("browser_last_url", snap.raw_url)
+                    summary.setdefault("drift_by_pair", {})[pair] = d
+                any_auth = any_auth or bool(raw_snap.get("authenticated"))
+                snap, why = self._accept_snapshot(raw_snap, job, local_drift)
+                if snap is None:
+                    summary["rejected"][pair] = why
+                    continue
+                self.db.save_market_snapshot(snap)
+                summary["ingested"].append(snap.pair)
+                self.db.set_state("browser_last_url", snap.raw_url)
             self.db.set_state("ui_drift_detected", "true" if any_drift else "false")
             self.db.set_state("browser_authenticated", "true" if any_auth else "false")
             summary["ui_drift_detected"] = any_drift
@@ -218,16 +397,29 @@ class BrowserJobQueue:
             summary["lifecycle"] = lifecycle.process_reconciliation_result(linked_order_id, result, browser_job_id=job_id)
 
         if job:
-            job.status = "COMPLETED" if result.get("ok", True) else "FAILED"
+            ok = bool(result.get("ok", True))
             job.result = result
-            job.error = result.get("error") if not result.get("ok", True) else None
             job.completed_at = utc_now_iso()
+            job.error = None if ok else str(result.get("error") or "Worker reported failure.")
+            self._mark(job, "COMPLETED" if ok else "FAILED")
+            if ok and job.job_type in MARKET_JOB_TYPES:
+                wanted = [str(p).upper() for p in (job.payload.get("pairs") or [job.pair])]
+                missing = [p for p in wanted if p not in summary["ingested"]]
+                self._mark(job, "INGESTED")
+                if missing:
+                    job.error = "No valid observation for: " + ", ".join(
+                        f"{p} ({summary['rejected'].get(p, 'absent from result')})" for p in missing
+                    )
+                else:
+                    self._mark(job, "VALIDATED")
+                    self.db.set_state("last_validated_scan_at", utc_now_iso())
             self.db.save_browser_job(job)
-            dest_dir = self.completed_dir if job.status == "COMPLETED" else self.failed_dir
+            dest_dir = self.completed_dir if ok else self.failed_dir
             (dest_dir / f"{job_id}.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
-            pending_meta = self.pending_dir / f"{job_id}.json"
-            if pending_meta.exists():
-                pending_meta.unlink()
+            (self.pending_dir / f"{job_id}.json").unlink(missing_ok=True)
+            (self.pending_dir / f"{job_id}.js").unlink(missing_ok=True)
+            summary["job_status"] = job.status
+            summary["job_error"] = job.error
 
         self.db.log_event("browser", f"Ingested browser job {job_type}", payload=summary)
         return summary

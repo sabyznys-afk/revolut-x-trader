@@ -541,6 +541,9 @@ class Database:
             self._ensure_column(conn, "orders", "is_simulated", "INTEGER NOT NULL DEFAULT 0")
             self._ensure_column(conn, "browser_jobs", "proposal_id", "TEXT")
             self._ensure_column(conn, "browser_jobs", "order_id", "TEXT")
+            self._ensure_column(conn, "browser_jobs", "expires_at", "TEXT")
+            self._ensure_column(conn, "browser_jobs", "claimed_at", "TEXT")
+            self._ensure_column(conn, "browser_jobs", "history_json", "TEXT NOT NULL DEFAULT '[]'")
             self._ensure_column(conn, "portfolio_snapshots", "detailed_balances_json", "TEXT NOT NULL DEFAULT '[]'")
             self._ensure_column(conn, "news_events", "published_at", "TEXT")
             self._ensure_column(conn, "news_events", "independent_origins_json", "TEXT NOT NULL DEFAULT '[]'")
@@ -551,6 +554,9 @@ class Database:
             self._ensure_column(conn, "news_events", "retracted", "INTEGER NOT NULL DEFAULT 0")
             self._ensure_column(conn, "news_events", "conflicting_reports_json", "TEXT NOT NULL DEFAULT '[]'")
             self._ensure_column(conn, "news_events", "source_reliability", "REAL NOT NULL DEFAULT 0.8")
+            self._ensure_column(conn, "news_events", "revised_at", "TEXT")
+            self._ensure_column(conn, "news_events", "timestamp_estimated", "INTEGER NOT NULL DEFAULT 0")
+            self._ensure_column(conn, "paper_equity_curve", "prices_fresh", "INTEGER NOT NULL DEFAULT 1")
             self._ensure_column(conn, "paper_account_positions", "entry_fee_eur", "REAL NOT NULL DEFAULT 0.0")
             self._ensure_column(conn, "paper_account_positions", "entry_fx_cost_eur", "REAL NOT NULL DEFAULT 0.0")
             self._ensure_column(conn, "paper_account_positions", "event_id", "TEXT")
@@ -868,8 +874,8 @@ class Database:
                     independent_origins_json, source_urls_json, highest_tier, source_reliability,
                     categories_json, affected_assets_json, sentiment, expected_impact,
                     impact_score, confidence, already_reacted, reaction_note, reaction_in_atrs,
-                    opportunity_summary, ai_model_used
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    opportunity_summary, ai_model_used, revised_at, timestamp_estimated
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(cluster_key) DO UPDATE SET
                     headline=excluded.headline,
                     what_happened=excluded.what_happened,
@@ -895,7 +901,9 @@ class Database:
                     reaction_note=excluded.reaction_note,
                     reaction_in_atrs=excluded.reaction_in_atrs,
                     opportunity_summary=excluded.opportunity_summary,
-                    ai_model_used=excluded.ai_model_used
+                    ai_model_used=excluded.ai_model_used,
+                    revised_at=excluded.revised_at,
+                    timestamp_estimated=excluded.timestamp_estimated
                 """,
                 (
                     ev.id,
@@ -927,6 +935,8 @@ class Database:
                     ev.reaction_in_atrs,
                     ev.opportunity_summary,
                     ev.ai_model_used,
+                    ev.revised_at,
+                    int(ev.timestamp_estimated),
                 ),
             )
             conn.commit()
@@ -940,6 +950,26 @@ class Database:
         params.append(limit)
         with self.connect() as conn:
             rows = conn.execute(sql, params).fetchall()
+        return self._rows_to_news_events(rows)
+
+    def get_news_event(self, event_id: str) -> Optional[NewsEvent]:
+        with self.connect() as conn:
+            rows = conn.execute("SELECT * FROM news_events WHERE id = ?", (event_id,)).fetchall()
+        found = self._rows_to_news_events(rows)
+        return found[0] if found else None
+
+    def list_recent_news_events(self, since_iso: str, limit: int = 400) -> list[NewsEvent]:
+        """Newest first, filtered on publication time (not on keyword impact score)."""
+        with self.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM news_events WHERE COALESCE(published_at, occurred_at) >= ? "
+                "ORDER BY COALESCE(published_at, occurred_at) DESC LIMIT ?",
+                (since_iso, limit),
+            ).fetchall()
+        return self._rows_to_news_events(rows)
+
+    @staticmethod
+    def _rows_to_news_events(rows: list[sqlite3.Row]) -> list[NewsEvent]:
         return [
             NewsEvent(
                 id=r["id"],
@@ -971,6 +1001,8 @@ class Database:
                 reaction_in_atrs=r["reaction_in_atrs"] if "reaction_in_atrs" in r.keys() else None,
                 opportunity_summary=r["opportunity_summary"],
                 ai_model_used=r["ai_model_used"],
+                revised_at=r["revised_at"],
+                timestamp_estimated=bool(r["timestamp_estimated"]),
             )
             for r in rows
         ]
@@ -1795,8 +1827,9 @@ class Database:
                 """
                 INSERT OR REPLACE INTO browser_jobs(
                     id, job_type, pair, proposal_id, order_id, payload_json, script_path,
-                    status, result_json, error, created_at, completed_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    status, result_json, error, created_at, completed_at,
+                    expires_at, claimed_at, history_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     job.id,
@@ -1811,50 +1844,48 @@ class Database:
                     job.error,
                     job.created_at,
                     job.completed_at,
+                    job.expires_at,
+                    job.claimed_at,
+                    json.dumps(job.history),
                 ),
             )
             conn.commit()
 
+    @staticmethod
+    def _row_to_browser_job(r: sqlite3.Row) -> BrowserJob:
+        d = dict(r)
+        d["payload"] = json.loads(d.pop("payload_json") or "{}")
+        raw = d.pop("result_json", None)
+        d["result"] = json.loads(raw) if raw else None
+        d["history"] = json.loads(d.pop("history_json", None) or "[]")
+        return BrowserJob(**d)
+
     def get_browser_job(self, job_id: str) -> Optional[BrowserJob]:
         with self.connect() as conn:
             r = conn.execute("SELECT * FROM browser_jobs WHERE id = ?", (job_id,)).fetchone()
-        if not r:
-            return None
-        return BrowserJob(
-            id=r["id"],
-            job_type=r["job_type"],
-            pair=r["pair"],
-            proposal_id=r["proposal_id"] if "proposal_id" in r.keys() else None,
-            order_id=r["order_id"] if "order_id" in r.keys() else None,
-            payload=json.loads(r["payload_json"]),
-            script_path=r["script_path"],
-            status=r["status"],
-            result=json.loads(r["result_json"]) if r["result_json"] else None,
-            error=r["error"],
-            created_at=r["created_at"],
-            completed_at=r["completed_at"],
-        )
+        return self._row_to_browser_job(r) if r else None
 
-    def list_browser_jobs(self, limit: int = 30) -> list[BrowserJob]:
+    def list_browser_jobs(self, limit: int = 30, statuses: Optional[tuple[str, ...]] = None) -> list[BrowserJob]:
+        sql = "SELECT * FROM browser_jobs"
+        params: list[Any] = []
+        if statuses:
+            sql += f" WHERE status IN ({','.join('?' * len(statuses))})"
+            params.extend(statuses)
+        sql += " ORDER BY created_at DESC LIMIT ?"
+        params.append(limit)
         with self.connect() as conn:
-            rows = conn.execute("SELECT * FROM browser_jobs ORDER BY created_at DESC LIMIT ?", (limit,)).fetchall()
-        return [
-            BrowserJob(
-                id=r["id"],
-                job_type=r["job_type"],
-                pair=r["pair"],
-                proposal_id=r["proposal_id"] if "proposal_id" in r.keys() else None,
-                order_id=r["order_id"] if "order_id" in r.keys() else None,
-                payload=json.loads(r["payload_json"]),
-                script_path=r["script_path"],
-                status=r["status"],
-                result=json.loads(r["result_json"]) if r["result_json"] else None,
-                error=r["error"],
-                created_at=r["created_at"],
-                completed_at=r["completed_at"],
+            rows = conn.execute(sql, params).fetchall()
+        return [self._row_to_browser_job(r) for r in rows]
+
+    def transition_browser_job(self, job_id: str, from_statuses: tuple[str, ...], to_status: str) -> bool:
+        """Atomic compare-and-set so two workers (or two ingests) can never both win."""
+        with self.connect() as conn:
+            cur = conn.execute(
+                f"UPDATE browser_jobs SET status = ? WHERE id = ? AND status IN ({','.join('?' * len(from_statuses))})",
+                (to_status, job_id, *from_statuses),
             )
-            for r in rows
-        ]
+            conn.commit()
+            return cur.rowcount == 1
 
     # --- Phase 3: FX Rates & Independent Dual Paper Portfolio Ledgers ---
     def save_fx_rate(self, fx: FxRate) -> None:
@@ -1921,6 +1952,37 @@ class Database:
             status=r["status"],
             notes=r["notes"],
         )
+
+    def get_latest_paper_session(self) -> Optional[PaperSessionRecord]:
+        """The most recent session in ANY status, so a finished experiment is never silently replaced."""
+        with self.connect() as conn:
+            r = conn.execute("SELECT * FROM paper_sessions ORDER BY rowid DESC LIMIT 1").fetchone()
+        if not r:
+            return None
+        d = dict(r)
+        d["accounts"] = json.loads(d.pop("accounts_json"))
+        return PaperSessionRecord(**d)
+
+    def has_paper_order(self, account_id: str, side: str, event_id: Optional[str] = None, signal_id: Optional[str] = None) -> bool:
+        sql = "SELECT 1 FROM paper_account_orders WHERE account_id = ? AND side = ?"
+        params: list[Any] = [account_id, side]
+        if event_id is not None:
+            sql += " AND event_id = ?"
+            params.append(event_id)
+        if signal_id is not None:
+            sql += " AND signal_id = ?"
+            params.append(signal_id)
+        with self.connect() as conn:
+            return conn.execute(sql + " LIMIT 1", params).fetchone() is not None
+
+    def get_last_paper_decision_code(self, account_id: str, pair: str, thesis_id: Optional[str]) -> Optional[str]:
+        with self.connect() as conn:
+            r = conn.execute(
+                "SELECT decision, reason FROM paper_account_decisions WHERE account_id = ? AND pair = ? "
+                "AND COALESCE(thesis_id, '') = ? ORDER BY rowid DESC LIMIT 1",
+                (account_id, pair.upper(), thesis_id or ""),
+            ).fetchone()
+        return r["decision"] if r else None
 
     def save_paper_account(self, acct: PaperAccountRecord) -> None:
         with self.connect() as conn:
@@ -2173,13 +2235,13 @@ class Database:
                 """
                 INSERT INTO paper_equity_curve(
                     account_id, session_id, timestamp, equity_eur, cash_eur, invested_eur,
-                    realized_pnl_eur, unrealized_pnl_eur, drawdown_pct, fx_available, fx_rate_used
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    realized_pnl_eur, unrealized_pnl_eur, drawdown_pct, fx_available, fx_rate_used, prices_fresh
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     pt.account_id, pt.session_id, pt.timestamp, pt.equity_eur, pt.cash_eur,
                     pt.invested_eur, pt.realized_pnl_eur, pt.unrealized_pnl_eur, pt.drawdown_pct,
-                    int(pt.fx_available), pt.fx_rate_used,
+                    int(pt.fx_available), pt.fx_rate_used, int(pt.prices_fresh),
                 ),
             )
             conn.commit()
@@ -2194,6 +2256,7 @@ class Database:
         for r in rows:
             d = dict(r)
             d["fx_available"] = bool(d["fx_available"])
+            d["prices_fresh"] = bool(d.get("prices_fresh", 1))
             out.append(PaperEquityPoint(**d))
         return out
 
@@ -2329,11 +2392,17 @@ class Database:
             r = conn.execute("SELECT payload_json FROM investment_theses WHERE id = ?", (thesis_id,)).fetchone()
         return InvestmentThesis.model_validate_json(r["payload_json"]) if r else None
 
-    def list_investment_theses(self, limit: int = 50, active_only: bool = False) -> list[InvestmentThesis]:
+    def list_investment_theses(self, limit: int = 50, active_only: bool = False, event_id: Optional[str] = None) -> list[InvestmentThesis]:
         sql = "SELECT payload_json FROM investment_theses"
         params: list[Any] = []
+        where: list[str] = []
         if active_only:
-            sql += " WHERE status = 'ACTIVE'"
+            where.append("status = 'ACTIVE'")
+        if event_id:
+            where.append("event_id = ?")
+            params.append(event_id)
+        if where:
+            sql += " WHERE " + " AND ".join(where)
         sql += " ORDER BY created_at DESC LIMIT ?"
         params.append(limit)
         with self.connect() as conn:

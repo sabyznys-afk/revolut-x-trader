@@ -160,7 +160,7 @@ async function readSinglePairData(expectedPair) {
     available_text: availableText,
     spread_text: spreadText,
     depth_text: depthText,
-    order_book_text: (obBody || orderBookText).slice(0, 2500),
+    order_book_text: (obBody || orderBookText).slice(0, 8000),
     active_side: buySelected === 'true' ? 'BUY' : (sellSelected === 'true' ? 'SELL' : 'UNKNOWN'),
     active_order_type: marketSelected === 'true' ? 'market' : (limitSelected === 'true' ? 'limit' : 'other'),
   };
@@ -225,14 +225,18 @@ def compile_multi_pair_scan_script(pairs: list[str]) -> str:
 const pairs = {json.dumps(clean_pairs)};
 const snapshots = [];
 for (const pair of pairs) {{
-  const targetUrl = {json.dumps(BASE_URL)} + '/trade/' + pair;
-  if (!page.url().toUpperCase().includes('/TRADE/' + pair)) {{
-    await page.goto(targetUrl, {{ waitUntil: 'domcontentloaded' }});
-    await page.getByRole('button', {{ name: 'Currency pair selector' }}).waitFor({{ state: 'visible', timeout: 15000 }}).catch(() => null);
-    await page.waitForTimeout(1600);
+  try {{
+    const targetUrl = {json.dumps(BASE_URL)} + '/trade/' + pair;
+    if (!page.url().toUpperCase().endsWith('/TRADE/' + pair)) {{
+      await page.goto(targetUrl, {{ waitUntil: 'domcontentloaded' }});
+      await page.getByRole('button', {{ name: 'Currency pair selector' }}).waitFor({{ state: 'visible', timeout: 15000 }}).catch(() => null);
+      await page.waitForTimeout(1600);
+    }}
+    await page.getByText(/%\\s*spread/i).first().waitFor({{ state: 'visible', timeout: 10000 }}).catch(() => null);
+    snapshots.push(await readSinglePairData(pair));
+  }} catch (err) {{
+    snapshots.push({{ pair, pair_matched: false, error: String(err).slice(0, 200) }});
   }}
-  const snap = await readSinglePairData(pair);
-  snapshots.push(snap);
 }}
 return {{
   job_type: 'multi_pair_scan',
