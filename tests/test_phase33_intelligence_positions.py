@@ -35,6 +35,15 @@ def test_unreliable_publication_times_are_flagged(pub):
     assert parse_feed_xml(xml, NEWS_SOURCES[0])[0].timestamp_estimated
 
 
+def test_distinct_stories_with_a_shared_prefix_get_distinct_events(tmp_path):
+    cfg, db, _ = _setup(tmp_path)
+    events = NewsAnalyzer(cfg, db).analyze_items(
+        [_item("Alphabet antitrust ruling appealed", "p1"), _item("Alphabet antitrust windfall disclosed", "p2")],
+        use_ai=False,
+    )
+    assert len({e.id for e in events}) == 2
+
+
 def _item(title, fingerprint, retraction=False):
     now = datetime.now(timezone.utc).isoformat()
     return NewsItem(
@@ -142,10 +151,13 @@ def test_dashboard_view_shows_reasoning_and_the_export_leaks_no_local_paths(tmp_
     assert view["portfolios"]["PAPER_SMALL"]["positions"] and view["runner"]["runner_state"] != "RUNNING"
     assert client.get("/intel.js").status_code == 200
 
+    signed_in = _fresh_snap().model_copy(update={"available_quote_balance": 98765.43, "authenticated": True})
+    db.save_market_snapshot(signed_in)
     out = export_static_dashboard(cfg, out_dir=tmp_path / "pages")
     raw = Path(out["json"]).read_text(encoding="utf-8")
     assert "intelligence_view" in raw and str(tmp_path) not in raw
     assert "script_path" not in raw and "inbox" not in raw
+    assert "98765.43" not in raw and "available_quote_balance" not in raw
     assert (tmp_path / "pages" / "intel.js").exists()
 
 

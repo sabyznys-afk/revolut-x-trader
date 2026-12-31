@@ -325,6 +325,8 @@ def export_static_dashboard(config: AppConfig, out_dir: Path | str | None = None
     stopped, stop_reason = risk.is_emergency_stopped()
     orders = db.list_orders(limit=100)
     enriched_orders = []
+    # The public snapshot never carries real-account orders.
+    orders = [o for o in orders if o.is_simulated or o.mode == "PAPER"]
     for o in orders:
         d = o.model_dump()
         if o.lifecycle_state == "TIMEOUT_UNRECONCILED":
@@ -341,7 +343,8 @@ def export_static_dashboard(config: AppConfig, out_dir: Path | str | None = None
     for pair in config.allowed_pairs:
         s = db.get_latest_snapshot(pair)
         if s:
-            snaps[pair] = s.model_dump()
+            # Balances and sign-in state belong to the user's account, not to a public page.
+            snaps[pair] = s.model_dump(exclude={"available_quote_balance", "authenticated"})
 
     news_events = db.list_recent_news_events("1970-01-01", limit=30)
     analyses = db.list_event_analyses(limit=30)

@@ -69,9 +69,14 @@ def _has(low: str, term: str) -> bool:
     return _term_pattern(term).search(low) is not None
 
 
-def _same_story(a: set[str], b: set[str]) -> bool:
+def _same_story(a: set[str], b: set[str], correction: bool = False) -> bool:
+    """A correction may reword a headline; any other match must be close, because official
+    releases share boilerplate ("Federal Reserve Board announces approval of application by ...")."""
+    if not a or not b:
+        return False
     overlap = len(a & b)
-    return bool(a and b) and (overlap >= 4 or overlap / len(a | b) >= 0.34)
+    jaccard = overlap / len(a | b)
+    return (overlap >= 4 or jaccard >= 0.34) if correction else jaccard >= 0.7
 
 
 def _extract_tokens(text: str) -> set[str]:
@@ -192,7 +197,7 @@ def cluster_news_items(items: list[NewsItem], window_hours: int = 12) -> list[li
                 continue
             jaccard = len(tokens & c_tokens) / max(1, len(tokens | c_tokens))
             overlap = len(tokens & c_tokens)
-            if jaccard >= 0.34 or overlap >= 4:
+            if jaccard >= 0.34 or (overlap >= 4 and jaccard >= 0.2):
                 c_items.append(item)
                 c_tokens |= tokens
                 matched = True
@@ -428,7 +433,10 @@ class NewsAnalyzer:
                 # A new headline for a known story (especially a correction or retraction) must
                 # update that event rather than create a sibling the original never hears about.
                 headline_tokens = _extract_tokens(primary.title)
-                prev = next((ev for ev in recent if _same_story(headline_tokens, _extract_tokens(ev.headline))), None)
+                correcting = has_correction or has_retraction
+                prev = next(
+                    (ev for ev in recent if _same_story(headline_tokens, _extract_tokens(ev.headline), correcting)), None
+                )
                 if prev is not None:
                     cluster_key = prev.cluster_key
 
@@ -483,7 +491,7 @@ class NewsAnalyzer:
             )
 
             event = NewsEvent(
-                id=prev.id if prev else None or f"news_{cluster_key[:12]}",
+                id=prev.id if prev else "news_" + hashlib.sha256(cluster_key.encode("utf-8")).hexdigest()[:16],
                 cluster_key=cluster_key,
                 headline=primary.title,
                 what_happened=primary.summary or primary.title,
