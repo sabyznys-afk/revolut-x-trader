@@ -3,7 +3,8 @@ import json
 import logging
 import re
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from typing import Any, Optional
 
 import httpx
@@ -50,7 +51,27 @@ _HIGH_IMPACT_TERMS = {
 
 
 def _strip_wire_prefix(title: str) -> str:
-    return re.sub(r"^(update\s*\d*\s*[-:]?|corrected\s*[-:]?|correction\s*[-:]?)\s*", "", (title or "").strip(), flags=re.IGNORECASE)
+    return re.sub(
+        r"^(update\s*\d*|corrected|correction|revised|retracted|retraction|retract|withdrawn|false report)\s*[-:]?\s*",
+        "",
+        (title or "").strip(),
+        flags=re.IGNORECASE,
+    )
+
+
+@lru_cache(maxsize=512)
+def _term_pattern(term: str) -> re.Pattern[str]:
+    return re.compile(rf"(?<![a-z0-9]){re.escape(term.strip())}(?:s|es)?(?![a-z0-9])")
+
+
+def _has(low: str, term: str) -> bool:
+    """Whole-word match, so 'method' is not ETH, 'resolve' is not SOL and 'warning' is not war."""
+    return _term_pattern(term).search(low) is not None
+
+
+def _same_story(a: set[str], b: set[str]) -> bool:
+    overlap = len(a & b)
+    return bool(a and b) and (overlap >= 4 or overlap / len(a | b) >= 0.34)
 
 
 def _extract_tokens(text: str) -> set[str]:
@@ -62,15 +83,15 @@ def _detect_assets(text: str) -> list[str]:
     low = (text or "").lower()
     assets: list[str] = []
     for asset, kws in _ASSET_KEYWORDS.items():
-        if any(kw in low for kw in kws):
+        if any(_has(low, kw) for kw in kws):
             assets.append(asset)
     macro_triggers = (
         "federal reserve", "fomc", "ecb", "inflation", "cpi", "interest rate",
         "tariff", "sanction", "crypto", "stablecoin", "sec ", "cftc", "etf",
     )
-    if not assets and any(t in low for t in macro_triggers):
+    if not assets and any(_has(low, t) for t in macro_triggers):
         assets = ["BTC", "ETH", "SOL", "XRP"]
-    return assets or ["BTC"]
+    return assets
 
 
 def _detect_categories(text: str, base_categories: list[str]) -> list[str]:
@@ -88,16 +109,16 @@ def _detect_categories(text: str, base_categories: list[str]) -> list[str]:
         "institutional": ["institutional", "treasury", "jpmorgan", "goldman", "citibank", "custody"],
     }
     for cat, kws in checks.items():
-        if any(k in low for k in kws):
+        if any(_has(low, k) for k in kws):
             cats.add(cat)
     return sorted(cats)
 
 
 def _deterministic_sentiment_and_impact(text: str, confirmed: bool, highest_tier: str) -> tuple[str, str, float, float]:
     low = (text or "").lower()
-    bull_hits = sum(1 for t in _BULLISH_TERMS if t in low)
-    bear_hits = sum(1 for t in _BEARISH_TERMS if t in low)
-    high_hits = sum(1 for t in _HIGH_IMPACT_TERMS if t in low)
+    bull_hits = sum(1 for t in _BULLISH_TERMS if _has(low, t))
+    bear_hits = sum(1 for t in _BEARISH_TERMS if _has(low, t))
+    high_hits = sum(1 for t in _HIGH_IMPACT_TERMS if _has(low, t))
 
     raw_score = (bull_hits - bear_hits) * 0.25
     score = max(-1.0, min(1.0, raw_score))
@@ -189,12 +210,14 @@ def evaluate_market_reaction(
     atr_multiplier: float = 1.5,
 ) -> tuple[bool, Optional[float], str]:
     """ATR-relative market reaction evaluation (replaces fixed 3.5% heuristic)."""
+    if not affected_assets:
+        return False, None, "No tradable asset identified for this event."
     if candles_by_pair:
         pub_ts = int(_parse_iso(published_at_iso).timestamp())
         max_atr_ratio = 0.0
         best_note = "No elevated volatility-adjusted post-event move detected."
         for asset in affected_assets:
-            pair = f"{asset}-USD"
+            pair = f"{asset}-EUR" if candles_by_pair.get(f"{asset}-EUR") else f"{asset}-USD"
             cs = candles_by_pair.get(pair) or []
             if len(cs) < 16:
                 continue
@@ -226,7 +249,7 @@ def evaluate_market_reaction(
 
     # Fallback when candle history is unavailable
     if recent_returns_pct:
-        max_move = max(abs(recent_returns_pct.get(f"{a}-USD", 0.0)) for a in affected_assets)
+        max_move = max(abs(recent_returns_pct.get(f"{a}-EUR", recent_returns_pct.get(f"{a}-USD", 0.0))) for a in affected_assets)
         if max_move >= 3.5:
             return True, None, f"Affected asset moved {max_move:.2f}% recently (no candles for ATR)."
     return False, None, "No large post-event move detected yet."
@@ -241,7 +264,9 @@ class OllamaClient:
         timeout_seconds: int = 25,
         success_ttl_seconds: int = 300,
         failure_ttl_seconds: int = 60,
+        num_ctx: Optional[int] = None,
     ):
+        self.num_ctx = num_ctx
         self.base_url = base_url.rstrip("/")
         self.timeout_seconds = timeout_seconds
         self.success_ttl_seconds = success_ttl_seconds
@@ -296,7 +321,8 @@ class OllamaClient:
                             "prompt": prompt,
                             "stream": False,
                             "format": "json",
-                            "options": {"temperature": 0.1},
+                            "think": False,
+                            "options": {"temperature": 0.1, **({"num_ctx": self.num_ctx} if self.num_ctx else {})},
                         },
                     )
                 if r.status_code == 200:
@@ -320,20 +346,11 @@ class NewsAnalyzer:
         self.db = db
         self.ollama = OllamaClient(config.ai.base_url, config.ai.request_timeout_seconds) if config.ai.enabled else None
 
-    def _should_use_deep_model(self, impact: str, confirmed: bool) -> bool:
-        if not confirmed or not self.ollama or not self.config.ai.enabled:
-            return False
-        order = {"LOW": 0, "MEDIUM": 1, "HIGH": 2}
-        return order.get(impact, 0) >= order.get(self.config.ai.min_impact_for_deep_analysis, 1)
-
     def _analyze_with_ollama(self, event: NewsEvent) -> Optional[dict[str, Any]]:
         if not self.ollama:
             return None
-        model = (
-            self.config.ai.reasoning_model
-            if self._should_use_deep_model(event.expected_impact, event.confirmed)
-            else self.config.ai.triage_model
-        )
+        # Triage only: the reasoning model is reserved for the investment committee.
+        model = self.config.ai.triage_model
         # Persistent cache avoids repeat LLM calls across restarts on unchanged news
         cache_basis = f"{model}|{event.headline}|{event.what_happened}|{len(event.independent_origins)}|{event.confirmed}"
         cache_key = hashlib.sha256(cache_basis.encode("utf-8")).hexdigest()[:28]
@@ -375,7 +392,9 @@ class NewsAnalyzer:
         use_ai: bool = True,
     ) -> list[NewsEvent]:
         clusters = cluster_news_items(items, window_hours=self.config.news.cluster_window_hours)
-        existing_keys = {ev.cluster_key: ev for ev in self.db.list_news_events(limit=200)}
+        since = (datetime.now(timezone.utc) - timedelta(days=7)).isoformat()
+        recent = self.db.list_recent_news_events(since, limit=1000)
+        existing_keys = {ev.cluster_key: ev for ev in recent}
         events: list[NewsEvent] = []
 
         for cluster in clusters:
@@ -401,16 +420,32 @@ class NewsAnalyzer:
             tokens = sorted(_extract_tokens(primary.title))[:6]
             cluster_key = "-".join(tokens) if tokens else primary.fingerprint[:16]
 
+            has_retraction = any(i.is_retraction for i in cluster)
+            has_correction = any(i.is_correction for i in cluster)
+
             prev = existing_keys.get(cluster_key)
-            if (
-                prev
-                and len(prev.independent_origins or prev.corroborating_sources) == len(independent_origins)
-                and prev.confirmed == confirmed
-                and not any(i.is_correction for i in cluster)
-            ):
-                self.db.increment_state_int("ai_calls_skipped_cache", 1)
-                events.append(prev)
-                continue
+            if prev is None:
+                # A new headline for a known story (especially a correction or retraction) must
+                # update that event rather than create a sibling the original never hears about.
+                headline_tokens = _extract_tokens(primary.title)
+                prev = next((ev for ev in recent if _same_story(headline_tokens, _extract_tokens(ev.headline))), None)
+                if prev is not None:
+                    cluster_key = prev.cluster_key
+
+            if prev is not None:
+                new_urls = set(urls) - set(prev.source_urls)
+                same_evidence = len(prev.independent_origins or prev.corroborating_sources) == len(independent_origins)
+                if (has_correction or has_retraction) and not new_urls:
+                    unchanged = True  # this revision is already recorded
+                elif prev.retracted:
+                    unchanged = not has_retraction  # reprints never un-retract a story
+                else:
+                    unchanged = same_evidence and prev.confirmed == confirmed and not (has_correction or has_retraction)
+                if unchanged:
+                    self.db.increment_state_int("ai_calls_skipped_cache", 1)
+                    events.append(prev)
+                    continue
+                urls = sorted(set(urls) | set(prev.source_urls))
 
             base_cats: list[str] = []
             for i in cluster:
@@ -423,8 +458,9 @@ class NewsAnalyzer:
 
             occurred_at = min((i.occurred_at or i.published_at) for i in cluster)
             published_at = min(i.published_at for i in cluster)
-            has_retraction = any(i.is_retraction for i in cluster)
-            has_correction = any(i.is_correction for i in cluster)
+            if prev is not None:
+                occurred_at = min(occurred_at, prev.occurred_at)
+                published_at = min(published_at, prev.published_at or published_at)
             reliability = round(max(i.reliability_weight for i in cluster), 3)
             revision = (prev.revision + 1) if (prev and (has_correction or has_retraction)) else (prev.revision if prev else 1)
 
@@ -457,11 +493,13 @@ class NewsAnalyzer:
                 detected_at=prev.detected_at if prev else utc_now_iso(),
                 lifecycle_state=lifecycle_state,  # type: ignore[arg-type]
                 revision=revision,
+                revised_at=utc_now_iso() if (has_correction or has_retraction) else (prev.revised_at if prev else None),
+                timestamp_estimated=all(i.timestamp_estimated for i in cluster),
                 retracted=has_retraction,
                 confirmed=confirmed,
                 corroborating_sources=distinct_sources,
                 independent_origins=independent_origins,
-                source_urls=urls[:6],
+                source_urls=urls[:10],
                 highest_tier=highest_tier,  # type: ignore[arg-type]
                 source_reliability=reliability,
                 categories=categories,
@@ -477,7 +515,7 @@ class NewsAnalyzer:
                     "Event retracted — excluded from active theses."
                     if has_retraction
                     else (
-                        f"Verified {highest_tier} event affecting {', '.join(affected_assets)} — ready for AI macro committee analysis."
+                        f"Verified {highest_tier} event affecting {', '.join(affected_assets) or 'no tracked asset directly'} — ready for AI macro committee analysis."
                         if confirmed
                         else "Unverified or single-origin syndicated report; excluded from trade triggers."
                     )

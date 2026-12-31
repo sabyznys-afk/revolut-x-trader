@@ -32,7 +32,21 @@ def _strip_ns(tag: str) -> str:
     return tag.split("}", 1)[-1].lower() if "}" in tag else tag.lower()
 
 
+def _date_is_known(raw: Optional[str]) -> bool:
+    if not raw:
+        return False
+    text = raw.strip()
+    for parse in (parsedate_to_datetime, lambda t: datetime.fromisoformat(t.replace("Z", "+00:00"))):
+        try:
+            parse(text)
+            return True
+        except Exception:
+            continue
+    return False
+
+
 def _parse_pub_date(raw: Optional[str]) -> str:
+    """Falls back to the detection time; callers must flag that with timestamp_estimated."""
     if not raw:
         return utc_now_iso()
     text = raw.strip()
@@ -150,7 +164,8 @@ def parse_feed_xml(xml_text: str, source: NewsFeedSource, max_items: int = 20) -
                 summary=summary,
                 url=link,
                 published_at=pub_iso,
-                occurred_at=pub_iso,
+                occurred_at=None,  # feeds publish release times, not the time the event happened
+                timestamp_estimated=not _date_is_known(pub),
                 origin_attribution=detect_origin_attribution(title, summary, link, source.name),
                 is_correction=is_correction_headline(title),
                 is_retraction=is_retraction_headline(title),
@@ -194,7 +209,8 @@ def parse_worldbank_json(json_text: str, source: NewsFeedSource, max_items: int 
                 summary=summary,
                 url=link,
                 published_at=pub_iso,
-                occurred_at=pub_iso,
+                occurred_at=None,
+                timestamp_estimated=not _date_is_known(pub_raw),
                 origin_attribution="world bank",
                 is_correction=is_correction_headline(title),
                 is_retraction=is_retraction_headline(title),

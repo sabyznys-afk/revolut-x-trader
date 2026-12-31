@@ -54,7 +54,16 @@ from revolut_x_trader.storage.db import Database
 class FakeOllama:
     """Deterministic fake Ollama client for unit testing without external model calls."""
 
-    def __init__(self, available: bool = True, models: Optional[set[str]] = None, payload: Optional[dict[str, Any]] = None):
+    APPROVE = {"verdict": "APPROVE", "reason": "Survives review.", "priced_in": False, "unsupported_claims": []}
+
+    def __init__(
+        self,
+        available: bool = True,
+        models: Optional[set[str]] = None,
+        payload: Optional[dict[str, Any]] = None,
+        challenge: Optional[dict[str, Any]] = APPROVE,
+    ):
+        self.challenge = challenge
         self._available = available
         self._models = models if models is not None else {"qwen2.5:1.5b", "gemma4:12b"}
         self.payload = payload
@@ -70,6 +79,8 @@ class FakeOllama:
         self.calls.append((model, prompt))
         if not self._available or self.payload is None:
             return None
+        if prompt.startswith("RED TEAM REVIEW"):
+            return dict(self.challenge) if self.challenge is not None else None
         return dict(self.payload)
 
 
