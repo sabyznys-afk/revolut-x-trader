@@ -10,7 +10,9 @@ import re
 from pathlib import Path
 from typing import Any
 
+from revolut_x_trader.browser.bridge import OPEN_JOB_STATUSES
 from revolut_x_trader.config import AppConfig
+from revolut_x_trader.dashboard.view import build_intelligence_view
 from revolut_x_trader.engine.dual_paper import DualPaperEngine
 from revolut_x_trader.evaluation.evaluator import PerformanceEvaluator
 from revolut_x_trader.models import utc_now_iso
@@ -176,8 +178,10 @@ STATIC_HTML = r"""<!doctype html>
         Refresh locally with <code>python run_bot.py export-dashboard-pages</code>.
       </div>
     </section>
+    <div id="intel" style="display:contents"></div>
   </main>
 
+<script src="./intel.js"></script>
 <script>
 const fmt = (n, d=2) => (n === null || n === undefined || isNaN(n)) ? '--' : Number(n).toLocaleString(undefined, {maximumFractionDigits: d, minimumFractionDigits: d});
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -300,6 +304,7 @@ async function loadSnapshot() {
   document.getElementById('liveBlockers').innerHTML = blockers.length
     ? '<b>LIVE Mode Locked:</b> ' + blockers.map(esc).join(' · ')
     : 'LIVE risk limits configured locally.';
+  window.renderIntel(data.intelligence_view);
 }
 loadSnapshot();
 </script>
@@ -338,7 +343,7 @@ def export_static_dashboard(config: AppConfig, out_dir: Path | str | None = None
         if s:
             snaps[pair] = s.model_dump()
 
-    news_events = db.list_news_events(limit=30)
+    news_events = db.list_recent_news_events("1970-01-01", limit=30)
     analyses = db.list_event_analyses(limit=30)
     theses = db.list_investment_theses(limit=30)
     large_decs = db.list_paper_decisions("PAPER_LARGE", limit=20)
@@ -365,7 +370,7 @@ def export_static_dashboard(config: AppConfig, out_dir: Path | str | None = None
             "ollama_status": db.get_state("ollama_status", "UNKNOWN"),
             "ai_calls_local": int(db.get_state("ai_calls_local", "0") or 0),
             "ai_calls_skipped_cache": int(db.get_state("ai_calls_skipped_cache", "0") or 0),
-            "pending_browser_jobs": len([j for j in db.list_browser_jobs(50) if j.status == "PENDING"]),
+            "pending_browser_jobs": len(db.list_browser_jobs(200, statuses=OPEN_JOB_STATUSES)),
             "order_counts": {
                 "pending": len([o for o in orders if o.status in ("PREPARED", "SUBMITTED", "OPEN", "PARTIALLY_FILLED")]),
                 "filled": len([o for o in orders if o.status == "FILLED"]),
@@ -396,6 +401,7 @@ def export_static_dashboard(config: AppConfig, out_dir: Path | str | None = None
             "summary": evaluator.summary_stats(),
         },
         "dual_paper": dual.get_comparison_summary(),
+        "intelligence_view": build_intelligence_view(config, db, dual),
     }
 
     sanitized = _sanitize_value(payload)
@@ -403,4 +409,6 @@ def export_static_dashboard(config: AppConfig, out_dir: Path | str | None = None
     html_path = target / "index.html"
     json_path.write_text(json.dumps(sanitized, indent=2, ensure_ascii=False), encoding="utf-8")
     html_path.write_text(STATIC_HTML, encoding="utf-8")
+    renderer = Path(__file__).resolve().parent / "intel.js"
+    (target / "intel.js").write_text(renderer.read_text(encoding="utf-8"), encoding="utf-8")
     return {"html": str(html_path), "json": str(json_path)}

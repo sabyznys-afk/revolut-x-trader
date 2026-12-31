@@ -4,11 +4,13 @@ from pathlib import Path
 from typing import Any, Optional
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 
+from revolut_x_trader.browser.bridge import OPEN_JOB_STATUSES
 from revolut_x_trader.config import AppConfig, load_config
+from revolut_x_trader.dashboard.view import build_intelligence_view
 from revolut_x_trader.engine.dual_paper import DualPaperEngine
 from revolut_x_trader.engine.orchestrator import TradingOrchestrator
 from revolut_x_trader.evaluation.evaluator import PerformanceEvaluator
@@ -95,7 +97,7 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
             "ollama_status": db.get_state("ollama_status", "UNKNOWN"),
             "ai_calls_local": int(db.get_state("ai_calls_local", "0") or 0),
             "ai_calls_skipped_cache": int(db.get_state("ai_calls_skipped_cache", "0") or 0),
-            "pending_browser_jobs": len([j for j in db.list_browser_jobs(50) if j.status == "PENDING"]),
+            "pending_browser_jobs": len(db.list_browser_jobs(200, statuses=OPEN_JOB_STATUSES)),
             "order_counts": {
                 "pending": len(pending_orders),
                 "filled": len(filled_orders),
@@ -118,6 +120,14 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
             name="index.html",
             context={"refresh_seconds": cfg.dashboard.auto_refresh_seconds},
         )
+
+    @app.get("/intel.js")
+    async def intel_js():
+        return FileResponse(Path(__file__).resolve().parent / "intel.js", media_type="application/javascript")
+
+    @app.get("/api/intelligence-view")
+    async def api_intelligence_view():
+        return build_intelligence_view(cfg, db, dual_paper)
 
     @app.get("/api/status")
     async def api_status():

@@ -1,9 +1,13 @@
 """News integrity, committee gates, exits, dual-account independence and historical honesty."""
 
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
+from fastapi.testclient import TestClient
 
+from revolut_x_trader.dashboard.app import create_app
+from revolut_x_trader.dashboard.exporter import export_static_dashboard
 from revolut_x_trader.engine.dual_paper import DualPaperEngine
 from revolut_x_trader.engine.macro_ai import MacroEventEngine
 from revolut_x_trader.evaluation.event_backtester import EventDrivenBacktester
@@ -117,6 +121,24 @@ def test_small_account_records_why_it_skips_and_is_not_funded_by_the_large_one(t
     assert large.decision == "EXECUTED" and order_large is not None
     assert order_small is None and small.decision == "SKIPPED_INSUFFICIENT_CAPITAL" and small.reason
     assert db.get_paper_account("PAPER_SMALL").cash_eur == 500.0
+
+
+def test_dashboard_view_shows_reasoning_and_the_export_leaks_no_local_paths(tmp_path):
+    dual, db, _, _ = _open_position(tmp_path)
+    cfg = dual.config
+    client = TestClient(create_app(cfg))
+    view = client.get("/api/intelligence-view").json()
+    entry = view["journal"][0]
+    assert entry["asset_comparison"] and entry["counter_thesis"] and len(entry["scenarios"]) == 3
+    assert entry["outcome"]["verdict"] == "Not yet evaluable"
+    assert view["portfolios"]["PAPER_SMALL"]["positions"] and view["runner"]["runner_state"] != "RUNNING"
+    assert client.get("/intel.js").status_code == 200
+
+    out = export_static_dashboard(cfg, out_dir=tmp_path / "pages")
+    raw = Path(out["json"]).read_text(encoding="utf-8")
+    assert "intelligence_view" in raw and str(tmp_path) not in raw
+    assert "script_path" not in raw and "inbox" not in raw
+    assert (tmp_path / "pages" / "intel.js").exists()
 
 
 def _thesis(event_id, asset, created, **overrides):

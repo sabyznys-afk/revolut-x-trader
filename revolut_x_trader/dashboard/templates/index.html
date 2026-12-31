@@ -167,8 +167,10 @@
       <div class="kv" id="systemKvs"></div>
       <div id="liveBlockers" class="muted" style="margin-top:6px;"></div>
     </section>
+    <div id="intel" style="display:contents"></div>
   </main>
 
+<script src="/intel.js"></script>
 <script>
 const REFRESH_MS = {{ refresh_seconds | default(15) }} * 1000;
 const fmt = (n, d=2) => (n === null || n === undefined || isNaN(n)) ? '--' : Number(n).toLocaleString(undefined, {maximumFractionDigits: d, minimumFractionDigits: d});
@@ -194,6 +196,7 @@ function sparkSvg(curve, color) {
 }
 
 async function refreshAll() {
+  fetch('/api/intelligence-view').then(r => r.json()).then(v => window.renderIntel(v)).catch(() => {});
   const [sys, macro, outlook, portfolio, trades, dp] = await Promise.all([
     fetch('/api/system').then(r => r.json()),
     fetch('/api/macro-intelligence?limit=30').then(r => r.json()),
