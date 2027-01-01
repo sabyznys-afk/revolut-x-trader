@@ -135,8 +135,10 @@
         Refresh locally with <code>python run_bot.py export-dashboard-pages</code>.
       </div>
     </section>
+    <div id="intel" style="display:contents"></div>
   </main>
 
+<script src="./intel.js"></script>
 <script>
 const fmt = (n, d=2) => (n === null || n === undefined || isNaN(n)) ? '--' : Number(n).toLocaleString(undefined, {maximumFractionDigits: d, minimumFractionDigits: d});
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -187,7 +189,7 @@ async function loadSnapshot() {
         <td><span class="badge ${e.confirmed ? 'ok' : 'warn'}">${e.confirmed ? 'CONFIRMED' : 'UNVERIFIED'}</span> ${fmt(e.source_reliability,2)}</td>
         <td><span class="badge ${e.expected_impact === 'HIGH' ? 'bad' : e.expected_impact === 'MEDIUM' ? 'warn' : ''}">${esc(e.expected_impact)}</span> ${esc((e.affected_assets || []).join(', '))}</td>
         <td class="muted">${esc(origins.join(', '))}</td>
-        <td class="muted" style="font-size:11px;">Ev: ${esc((e.actual_event_at||'Unknown').slice(0,16))}<br/>Pub: ${esc((e.published_at||e.occurred_at||'').slice(0,16))}Z</td>
+        <td class="muted" style="font-size:11px;">Ev: ${esc((e.actual_event_at||'Unknown').slice(0,16))}<br/>Pub: ${esc((e.published_at||e.occurred_at||'').slice(0,16))}Z${e.timestamp_estimated ? ' (unreliable date)' : ''}</td>
       </tr>`;
   }).join('') || '<tr><td colspan="6" class="muted">No events exported yet.</td></tr>';
 
@@ -259,6 +261,7 @@ async function loadSnapshot() {
   document.getElementById('liveBlockers').innerHTML = blockers.length
     ? '<b>LIVE Mode Locked:</b> ' + blockers.map(esc).join(' · ')
     : 'LIVE risk limits configured locally.';
+  window.renderIntel(data.intelligence_view);
 }
 loadSnapshot();
 </script>
