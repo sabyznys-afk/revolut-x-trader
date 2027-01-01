@@ -10,6 +10,7 @@ from revolut_x_trader.models import (
     AssetBalance,
     BrowserJob,
     Candle,
+    CycleAuditRecord,
     EventAnalysis,
     EvaluationReport,
     FxRate,
@@ -31,8 +32,11 @@ from revolut_x_trader.models import (
     PortfolioState,
     Position,
     ReconciliationReport,
+    SessionStateTransition,
+    SupervisorProcessRecord,
     TradeProposal,
     TradeRecord,
+    WorkerHeartbeat,
     utc_now_iso,
 )
 
@@ -549,6 +553,53 @@ CREATE TABLE IF NOT EXISTS paper_equity_curve (
     fx_rate_used REAL
 );
 CREATE INDEX IF NOT EXISTS idx_peq_acct ON paper_equity_curve(account_id, id ASC);
+
+CREATE TABLE IF NOT EXISTS worker_heartbeats (
+    worker_id TEXT PRIMARY KEY,
+    state TEXT NOT NULL,
+    last_heartbeat_at TEXT NOT NULL,
+    last_successful_scan_at TEXT,
+    last_browser_interaction_at TEXT,
+    current_job_id TEXT,
+    job_started_at TEXT,
+    last_error TEXT,
+    consecutive_failures INTEGER NOT NULL DEFAULT 0,
+    restart_count INTEGER NOT NULL DEFAULT 0,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS session_state_transitions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    session_id TEXT NOT NULL,
+    from_status TEXT NOT NULL,
+    to_status TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    worker_id TEXT,
+    job_id TEXT,
+    process_id INTEGER,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_sess_trans ON session_state_transitions(session_id, id DESC);
+
+CREATE TABLE IF NOT EXISTS paper_cycle_audits (
+    id TEXT PRIMARY KEY,
+    session_id TEXT NOT NULL,
+    cycle_number INTEGER NOT NULL,
+    status TEXT NOT NULL,
+    started_at TEXT NOT NULL,
+    ended_at TEXT NOT NULL,
+    duration_seconds REAL NOT NULL DEFAULT 0.0,
+    payload_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_pcyc_sess ON paper_cycle_audits(session_id, cycle_number DESC);
+
+CREATE TABLE IF NOT EXISTS supervisor_processes (
+    name TEXT PRIMARY KEY,
+    pid INTEGER,
+    status TEXT NOT NULL,
+    last_checked_at TEXT NOT NULL,
+    payload_json TEXT NOT NULL
+);
 """
 
 _IN_FLIGHT_STATES = (
@@ -2618,3 +2669,113 @@ class Database:
         with self.connect() as conn:
             rows = conn.execute(sql, params).fetchall()
         return [InvestmentThesis.model_validate_json(r["payload_json"]) for r in rows]
+
+    # --- Phase 2 Supervision: Worker Heartbeats, Transitions, Cycle Audits & Processes ---
+    def save_worker_heartbeat(self, hb: WorkerHeartbeat) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO worker_heartbeats(
+                    worker_id, state, last_heartbeat_at, last_successful_scan_at,
+                    last_browser_interaction_at, current_job_id, job_started_at,
+                    last_error, consecutive_failures, restart_count, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    hb.worker_id, hb.state, hb.last_heartbeat_at, hb.last_successful_scan_at,
+                    hb.last_browser_interaction_at, hb.current_job_id, hb.job_started_at,
+                    hb.last_error, hb.consecutive_failures, hb.restart_count, hb.updated_at,
+                ),
+            )
+            conn.commit()
+
+    def get_worker_heartbeat(self, worker_id: str) -> Optional[WorkerHeartbeat]:
+        with self.connect() as conn:
+            row = conn.execute("SELECT * FROM worker_heartbeats WHERE worker_id = ?", (worker_id,)).fetchone()
+        return WorkerHeartbeat(**dict(row)) if row else None
+
+    def list_worker_heartbeats(self) -> list[WorkerHeartbeat]:
+        with self.connect() as conn:
+            rows = conn.execute("SELECT * FROM worker_heartbeats ORDER BY last_heartbeat_at DESC").fetchall()
+        return [WorkerHeartbeat(**dict(r)) for r in rows]
+
+    def record_session_transition(self, trans: SessionStateTransition) -> int:
+        with self.connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO session_state_transitions(
+                    session_id, from_status, to_status, reason, worker_id, job_id, process_id, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    trans.session_id, trans.from_status, trans.to_status, trans.reason,
+                    trans.worker_id, trans.job_id, trans.process_id, trans.created_at,
+                ),
+            )
+            conn.commit()
+            return int(cur.lastrowid or 0)
+
+    def list_session_transitions(self, session_id: Optional[str] = None, limit: int = 100) -> list[SessionStateTransition]:
+        sql = "SELECT * FROM session_state_transitions"
+        params: list[Any] = []
+        if session_id:
+            sql += " WHERE session_id = ?"
+            params.append(session_id)
+        sql += " ORDER BY id DESC LIMIT ?"
+        params.append(limit)
+        with self.connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [SessionStateTransition(**dict(r)) for r in rows]
+
+    def save_cycle_audit(self, audit: CycleAuditRecord) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO paper_cycle_audits(
+                    id, session_id, cycle_number, status, started_at, ended_at, duration_seconds, payload_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    audit.id, audit.session_id, audit.cycle_number, audit.status,
+                    audit.started_at, audit.ended_at, audit.duration_seconds, audit.model_dump_json(),
+                ),
+            )
+            conn.commit()
+
+    def list_cycle_audits(self, session_id: Optional[str] = None, limit: int = 100) -> list[CycleAuditRecord]:
+        sql = "SELECT payload_json FROM paper_cycle_audits"
+        params: list[Any] = []
+        if session_id:
+            sql += " WHERE session_id = ?"
+            params.append(session_id)
+        sql += " ORDER BY cycle_number DESC, started_at DESC LIMIT ?"
+        params.append(limit)
+        with self.connect() as conn:
+            rows = conn.execute(sql, params).fetchall()
+        return [CycleAuditRecord.model_validate_json(r["payload_json"]) for r in rows]
+
+    def count_cycle_audits(self, session_id: str) -> int:
+        with self.connect() as conn:
+            row = conn.execute("SELECT COUNT(*) FROM paper_cycle_audits WHERE session_id = ?", (session_id,)).fetchone()
+        return int(row[0] if row else 0)
+
+    def save_supervisor_process(self, proc: SupervisorProcessRecord) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT OR REPLACE INTO supervisor_processes(name, pid, status, last_checked_at, payload_json)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (proc.name, proc.pid, proc.status, proc.last_checked_at, proc.model_dump_json()),
+            )
+            conn.commit()
+
+    def get_supervisor_process(self, name: str) -> Optional[SupervisorProcessRecord]:
+        with self.connect() as conn:
+            row = conn.execute("SELECT payload_json FROM supervisor_processes WHERE name = ?", (name,)).fetchone()
+        return SupervisorProcessRecord.model_validate_json(row["payload_json"]) if row else None
+
+    def list_supervisor_processes(self) -> list[SupervisorProcessRecord]:
+        with self.connect() as conn:
+            rows = conn.execute("SELECT payload_json FROM supervisor_processes ORDER BY name ASC").fetchall()
+        return [SupervisorProcessRecord.model_validate_json(r["payload_json"]) for r in rows]

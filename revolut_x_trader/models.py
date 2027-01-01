@@ -456,8 +456,78 @@ class PaperSessionRecord(BaseModel):
     accounts: list[str] = Field(default_factory=lambda: ["PAPER_LARGE", "PAPER_SMALL"])
     started_at: str = Field(default_factory=utc_now_iso)
     ends_at: str
-    status: Literal["ACTIVE", "COMPLETED", "PAUSED"] = "ACTIVE"
+    status: Literal["ACTIVE", "DEGRADED", "PAUSED", "STOPPED", "COMPLETED"] = "ACTIVE"
     notes: str = ""
+
+
+class WorkerHeartbeat(BaseModel):
+    worker_id: str
+    state: Literal["IDLE", "POLLING", "EXECUTING", "ERROR", "STOPPED"] = "IDLE"
+    last_heartbeat_at: str = Field(default_factory=utc_now_iso)
+    last_successful_scan_at: Optional[str] = None
+    last_browser_interaction_at: Optional[str] = None
+    current_job_id: Optional[str] = None
+    job_started_at: Optional[str] = None
+    last_error: Optional[str] = None
+    consecutive_failures: int = 0
+    restart_count: int = 0
+    updated_at: str = Field(default_factory=utc_now_iso)
+
+
+class SessionStateTransition(BaseModel):
+    id: Optional[int] = None
+    session_id: str
+    from_status: str
+    to_status: str
+    reason: str
+    worker_id: Optional[str] = None
+    job_id: Optional[str] = None
+    process_id: Optional[int] = None
+    created_at: str = Field(default_factory=utc_now_iso)
+
+
+class CycleAuditRecord(BaseModel):
+    id: str = Field(default_factory=lambda: new_id("pcyc"))
+    session_id: str
+    cycle_number: int
+    status: Literal["SUCCESS", "DEGRADED", "FAILED", "SKIPPED"] = "SUCCESS"
+    started_at: str = Field(default_factory=utc_now_iso)
+    ended_at: str = Field(default_factory=utc_now_iso)
+    duration_seconds: float = 0.0
+    research_ok: bool = False
+    research_summary: dict[str, Any] = Field(default_factory=dict)
+    events_analyzed: int = 0
+    ai_model_used: str = ""
+    committee_decisions: list[dict[str, Any]] = Field(default_factory=list)
+    browser_job_id: Optional[str] = None
+    scan_validated: bool = False
+    scan_error: Optional[str] = None
+    market_timestamps: dict[str, str] = Field(default_factory=dict)
+    reconciliation_ok: bool = False
+    reconciliation_details: dict[str, Any] = Field(default_factory=dict)
+    trades_opened: int = 0
+    trades_closed: int = 0
+    skipped_opportunities: int = 0
+    skip_reasons: list[dict[str, Any]] = Field(default_factory=list)
+    equity_before: dict[str, float] = Field(default_factory=dict)
+    equity_after: dict[str, float] = Field(default_factory=dict)
+    fees_eur: dict[str, float] = Field(default_factory=dict)
+    worker_health: dict[str, Any] = Field(default_factory=dict)
+    error: Optional[str] = None
+
+
+class SupervisorProcessRecord(BaseModel):
+    name: str
+    pid: Optional[int] = None
+    status: Literal["RUNNING", "STOPPED", "CRASHED", "BACKOFF", "BLOCKED", "UNKNOWN"] = "UNKNOWN"
+    last_checked_at: str = Field(default_factory=utc_now_iso)
+    last_started_at: Optional[str] = None
+    last_exit_at: Optional[str] = None
+    last_error: Optional[str] = None
+    restart_count: int = 0
+    consecutive_failures: int = 0
+    next_restart_after: Optional[str] = None
+    restart_history: list[dict[str, Any]] = Field(default_factory=list)
 
 
 class PaperAccountRecord(BaseModel):

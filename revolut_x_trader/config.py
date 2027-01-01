@@ -162,6 +162,17 @@ class DashboardConfig(BaseModel):
     auto_refresh_seconds: int = 15
 
 
+class SupervisionConfig(BaseModel):
+    worker_heartbeat_interval_seconds: int = 30
+    worker_heartbeat_stale_seconds: int = 120
+    research_stale_seconds: int = 900
+    scan_freshness_seconds: int = 600
+    restart_base_backoff_seconds: int = 15
+    restart_max_backoff_seconds: int = 300
+    max_consecutive_restarts: int = 5
+    degraded_backoff_seconds: int = 120
+
+
 class PaperAccountConfig(BaseModel):
     account_id: str
     label: str = ""
@@ -257,6 +268,7 @@ class AppConfig(BaseModel):
     strategy: StrategyConfig = Field(default_factory=StrategyConfig)
     storage: StorageConfig = Field(default_factory=StorageConfig)
     dashboard: DashboardConfig = Field(default_factory=DashboardConfig)
+    supervision: SupervisionConfig = Field(default_factory=SupervisionConfig)
     dual_paper: DualPaperConfig = Field(default_factory=DualPaperConfig)
     project_root: Path = Field(default_factory=lambda: Path(__file__).resolve().parent.parent)
 
