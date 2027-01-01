@@ -110,7 +110,9 @@ score with returns:
 Positive news mostly reports that prices already rose.
 
 ## Language models: single analyst, committee and hybrids
-_The run over 240 events is still in progress. Its scoring code is committed; results follow._
+**Not finished.** The comparison over 240 events was stopped after 47 and its answers were not scored, so this study makes no
+claim about language models, committees or hybrids. A separate, smaller comparison of Claude Opus 5.6, Gemma and the
+quantitative model is in [CLAUDE_OPUS_EVALUATION.md](CLAUDE_OPUS_EVALUATION.md).
 
 ## Ablations
 | Question | Answer |

@@ -92,4 +92,10 @@ Recorded on 2027-01-01, before any provider's answer had been scored.
    - Use counts against a subscription, so there is no bill per forecast. Cost is estimated from token counts at list
      prices. Because of this and the added text, results may differ from the API's.
 2. **Technical failures are asked again.** The fixed rule covers unusable *answers*. Gemma's local server ran out of memory
-   and returned no answer for three events. Events with no answer are asked again; answers, usable or not, are not.
+   and returned no answer for some events. Events with no answer are asked again; answers, usable or not, are not.
+
+Added later the same day, when Claude and the quantitative model had been scored but Gemma had not:
+
+3. **Gemma stops at 58 of 80 events.** The run kept exhausting the computer's memory and the project owner ended it. Every
+   comparison with Gemma uses the 58 events both answered.
+4. **The memory questions were not put to Claude.** Results: [CLAUDE_OPUS_EVALUATION.md](CLAUDE_OPUS_EVALUATION.md).
