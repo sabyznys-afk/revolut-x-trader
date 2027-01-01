@@ -10,6 +10,12 @@ from revolut_x_trader.engine.dual_paper import DualPaperEngine
 from revolut_x_trader.engine.orchestrator import TradingOrchestrator
 from revolut_x_trader.engine.session_runner import SevenDayPaperSessionRunner
 from revolut_x_trader.evaluation.event_backtester import EventDrivenBacktester
+from revolut_x_trader.evaluation.event_first import (
+    EventFirstEvaluator,
+    inventory_historical_database,
+    load_readonly_archive,
+    write_historical_reports,
+)
 from revolut_x_trader.logging_setup import setup_logging
 from revolut_x_trader.market.data_feed import MarketDataFeed
 from revolut_x_trader.engine.preflight import preflight
@@ -78,6 +84,10 @@ def main(argv: list[str] | None = None) -> int:
     p_eval_ev = sub.add_parser("eval-events", help="Run zero-look-ahead event-driven historical evaluator on stored timestamped news")
     p_eval_ev.add_argument("--quote", choices=["EUR", "USD"], default="EUR")
     p_eval_ev.add_argument("--hold-hours", type=int, default=24)
+    p_ef = sub.add_parser("event-first-backtest", help="Run strictly point-in-time event-first historical evaluation (read-only archive)")
+    p_ef.add_argument("--source-db", default=None, help="Read-only SQLite archive to inspect (defaults to configured DB)")
+    p_ef.add_argument("--out-dir", default=None, help="Report output directory (defaults to dual_paper.reports_dir)")
+    p_ef.add_argument("--quote", choices=["EUR", "USD"], default="EUR")
     p_bt = sub.add_parser("dual-paper-backtest", help="Replay recorded theses separately for PAPER_LARGE and PAPER_SMALL")
     p_bt.add_argument("--quote", choices=["EUR", "USD"], default="EUR")
     p_bt.add_argument("--hold-hours", type=int, default=72)
@@ -272,6 +282,33 @@ def main(argv: list[str] | None = None) -> int:
         report = bt.evaluate(events, candles_by_pair, quote_currency=quote, theses=theses)
         report["price_data_source"] = "Kraken public OHLC (research only; not Revolut X observations), recent cached hourly bars."
         print(json.dumps(report, indent=2))
+        return 0
+
+    if args.command == "event-first-backtest":
+        src_db = Path(args.source_db) if args.source_db else config.resolve_path(config.storage.database_path)
+        if not src_db.is_absolute():
+            src_db = config.resolve_path(str(src_db))
+        out_dir = Path(args.out_dir) if args.out_dir else config.resolve_path(config.dual_paper.reports_dir)
+        if not out_dir.is_absolute():
+            out_dir = config.resolve_path(str(out_dir))
+        cov = inventory_historical_database(src_db, quote=args.quote)
+        events, candles_by_pair, _ = load_readonly_archive(src_db)
+        ev_eval = EventFirstEvaluator(config)
+        report = ev_eval.evaluate(events, candles_by_pair, quote=args.quote, coverage_report=cov)
+        paths = write_historical_reports(report, out_dir)
+        summary = {
+            "status": report["status"],
+            "source_db": src_db.name,
+            "look_ahead_bias_free": report["look_ahead_bias_free"],
+            "valid_point_in_time_events": cov["valid_point_in_time_events"],
+            "events_with_sufficient_subsequent_candles": cov["events_with_sufficient_subsequent_candles"],
+            "excluded_by_reason": report["excluded_by_reason"],
+            "train_24h": report["train_period"]["metrics_by_horizon"]["24h"],
+            "oos_24h": report["out_of_sample_period"]["metrics_by_horizon"]["24h"],
+            "verdict": report["verdict"],
+            "reports": paths,
+        }
+        print(json.dumps(summary, indent=2))
         return 0
 
     if args.command == "dual-paper-backtest":

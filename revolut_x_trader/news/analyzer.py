@@ -410,6 +410,7 @@ class NewsAnalyzer:
         recent = self.db.list_recent_news_events(since, limit=1000)
         existing_keys = {ev.cluster_key: ev for ev in recent}
         events: list[NewsEvent] = []
+        skipped_cache = 0
 
         for cluster in clusters:
             # Prefer non-correction original or highest-reliability source; record corrections
@@ -459,7 +460,7 @@ class NewsAnalyzer:
                 else:
                     unchanged = same_evidence and prev.confirmed == confirmed and not (has_correction or has_retraction)
                 if unchanged:
-                    self.db.increment_state_int("ai_calls_skipped_cache", 1)
+                    skipped_cache += 1
                     events.append(prev)
                     continue
                 urls = sorted(set(urls) | set(prev.source_urls))
@@ -574,5 +575,7 @@ class NewsAnalyzer:
             self.db.upsert_news_event(event)
             events.append(event)
 
+        if skipped_cache:
+            self.db.increment_state_int("ai_calls_skipped_cache", skipped_cache)
         events.sort(key=lambda e: (int(e.confirmed), abs(e.impact_score), e.confidence), reverse=True)
         return events
