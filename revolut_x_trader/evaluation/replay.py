@@ -8,7 +8,7 @@ from revolut_x_trader.market.data_feed import MarketDataFeed
 from revolut_x_trader.research.universe import Universe
 from revolut_x_trader.storage.db import Database
 
-PRICE_SOURCE = "Kraken public hourly OHLC, about 30 days (research only; not Revolut X observations)."
+PRICE_SOURCE = "Kraken public hourly OHLC, recent cached bars only - see candles for the range (research only; not Revolut X observations)."
 
 
 def run_account_backtests(config: AppConfig, db: Database, quote: str = "EUR", hold_hours: int = 72) -> dict[str, Any]:

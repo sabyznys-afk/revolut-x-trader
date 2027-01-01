@@ -270,7 +270,7 @@ def main(argv: list[str] | None = None) -> int:
             stop_atr_multiplier=config.strategy.stop_loss_atr_multiplier,
         )
         report = bt.evaluate(events, candles_by_pair, quote_currency=quote, theses=theses)
-        report["price_data_source"] = "Kraken public OHLC (research only; not Revolut X observations), about 30 days of hourly bars."
+        report["price_data_source"] = "Kraken public OHLC (research only; not Revolut X observations), recent cached hourly bars."
         print(json.dumps(report, indent=2))
         return 0
 

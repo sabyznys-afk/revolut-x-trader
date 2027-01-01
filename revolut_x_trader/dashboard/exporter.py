@@ -232,7 +232,7 @@ async function loadSnapshot() {
         <td><span class="badge ${e.confirmed ? 'ok' : 'warn'}">${e.confirmed ? 'CONFIRMED' : 'UNVERIFIED'}</span> ${fmt(e.source_reliability,2)}</td>
         <td><span class="badge ${e.expected_impact === 'HIGH' ? 'bad' : e.expected_impact === 'MEDIUM' ? 'warn' : ''}">${esc(e.expected_impact)}</span> ${esc((e.affected_assets || []).join(', '))}</td>
         <td class="muted">${esc(origins.join(', '))}</td>
-        <td class="muted" style="font-size:11px;">Ev: ${esc((e.actual_event_at||'Unknown').slice(0,16))}<br/>Pub: ${esc((e.published_at||e.occurred_at||'').slice(0,16))}Z</td>
+        <td class="muted" style="font-size:11px;">Ev: ${esc((e.actual_event_at||'Unknown').slice(0,16))}<br/>Pub: ${esc((e.published_at||e.occurred_at||'').slice(0,16))}Z${e.timestamp_estimated ? ' (unreliable date)' : ''}</td>
       </tr>`;
   }).join('') || '<tr><td colspan="6" class="muted">No events exported yet.</td></tr>';
 

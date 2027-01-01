@@ -10,6 +10,11 @@ from typing import Any, Optional
 from revolut_x_trader.config import AppConfig
 from revolut_x_trader.engine.dual_paper import DualPaperEngine
 from revolut_x_trader.engine.session_runner import SevenDayPaperSessionRunner
+from revolut_x_trader.market.macro_context import MacroContextService
+from revolut_x_trader.research.cross_asset import load_cross_asset
+from revolut_x_trader.research.market_data import current_observations
+from revolut_x_trader.research.service import research_status, source_health
+from revolut_x_trader.research.universe import Universe
 from revolut_x_trader.models import InvestmentThesis, NewsEvent
 from revolut_x_trader.storage.db import Database
 
@@ -31,6 +36,7 @@ def _event_row(db: Database, event: NewsEvent) -> dict[str, Any]:
         "revised_at": event.revised_at,
         "publication_time_estimated": event.timestamp_estimated,
         "confirmed": event.confirmed,
+        "impact": event.expected_impact,
         "retracted": event.retracted,
         "lifecycle_state": event.lifecycle_state,
         "revision": event.revision,
@@ -84,6 +90,56 @@ def _outcome(db: Database, thesis: InvestmentThesis) -> dict[str, Any]:
     }
 
 
+def _position_row(db: Database, account_id: str, position: Any) -> dict[str, Any]:
+    thesis = db.get_investment_thesis(position.thesis_id) if position.thesis_id else None
+    latest = db.list_position_monitoring(account_id, position.pair, limit=1)
+    return {
+        **position.model_dump(),
+        "thesis_summary": thesis.thesis_summary if thesis else None,
+        "thesis_status": thesis.status if thesis else None,
+        "invalidation_conditions": thesis.invalidation_conditions if thesis else [],
+        "horizon_ends_at": position.thesis_expires_at,
+        "monitoring": {k: latest[0].get(k) for k in ("created_at", "outcome", "reason", "risk_to_stop_eur")} if latest else None,
+    }
+
+
+def _market(db: Database) -> dict[str, Any]:
+    """Stored research context only: rendering a dashboard never calls a provider."""
+    cached = db.get_ai_cache(MacroContextService.CACHE_KEY)
+    macro = cached["response"] if cached else {}
+    observations = current_observations(db)
+    return {
+        "cross_asset": load_cross_asset(db),
+        "macro": [
+            {k: v.get(k) for k in ("description", "value", "unit", "observation_date", "quality_status")}
+            for v in macro.get("indicators", {}).values()
+        ],
+        "observations": observations["fresh"],
+        "unavailable": sorted({*macro.get("unavailable", []), *observations["missing"]}),
+        "releases": [o.model_dump() for o in db.list_expectations(limit=10)],
+    }
+
+
+def _research(config: AppConfig, db: Database) -> dict[str, Any]:
+    status = research_status(config, db)
+    analyses = db.list_event_analyses(limit=1)
+    return {
+        "collector_running": status["daemon_running"],
+        "last_collect_at": status["last_collect_at"],
+        "stored_items": status["stored_items"],
+        "stored_dossiers": status["stored_dossiers"],
+        "sources": [
+            {k: row[k] for k in ("name", "tier", "state", "last_success_at", "last_status", "consecutive_failures")}
+            for row in source_health(config, db)
+        ],
+        "x": {k: v for k, v in status["x"].items() if k != "token_env_var"},
+        "universe": [
+            {k: e.get(k) for k in ("pair", "state", "verified_at", "active", "drivers")} for e in Universe(config, db).report()
+        ],
+        "last_ai_analysis_at": analyses[0].created_at if analyses else None,
+    }
+
+
 def _portfolio(db: Database, dual: DualPaperEngine, account_id: str) -> dict[str, Any]:
     summary = dual.get_account_summary(account_id)
     session_id = db.get_paper_account(account_id).session_id  # type: ignore[union-attr]
@@ -103,7 +159,8 @@ def _portfolio(db: Database, dual: DualPaperEngine, account_id: str) -> dict[str
     keys = (
         "label", "starting_capital_eur", "current_equity_eur", "available_cash_eur", "invested_capital_eur",
         "total_net_pnl_eur", "return_pct", "max_drawdown_pct", "trading_fees_eur", "fx_costs_eur",
-        "realized_fx_pnl_eur", "reconciled", "reconciliation_residual_eur", "stale_marks",
+        "realized_fx_pnl_eur", "realized_pnl_eur", "unrealized_pnl_eur", "trade_count", "closed_trade_count",
+        "open_positions_count", "skipped_decisions_count", "win_rate_pct", "profit_factor", "reconciled", "reconciliation_residual_eur", "stale_marks",
     )
     return {
         **{k: summary.get(k) for k in keys},
@@ -111,7 +168,7 @@ def _portfolio(db: Database, dual: DualPaperEngine, account_id: str) -> dict[str
             {"t": p.timestamp, "equity_eur": p.equity_eur, "drawdown_pct": p.drawdown_pct}
             for p in db.list_paper_equity_curve(account_id, limit=2000) if p.session_id == session_id
         ],
-        "positions": [p.model_dump() for p in db.list_paper_positions(account_id)],
+        "positions": [_position_row(db, account_id, p) for p in db.list_paper_positions(account_id)],
         "trade_history": [t.model_dump() for t in trades[:100]],
         "skipped": [
             {"at": d.created_at, "pair": d.pair, "code": d.decision, "reason": d.reason}
@@ -186,6 +243,8 @@ def build_intelligence_view(config: AppConfig, db: Database, dual: DualPaperEngi
             "session": {k: session.get(k) for k in ("id", "strategy_name", "status", "started_at", "ends_at")},
         },
         "events": [_event_row(db, e) for e in events.values()],
+        "market": _market(db),
+        "research": _research(config, db),
         "journal": journal,
         "portfolios": {a: _portfolio(db, dual, a) for a in config.dual_paper.accounts},
     }

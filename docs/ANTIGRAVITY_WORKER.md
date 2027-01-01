@@ -26,10 +26,15 @@ Repeat until I tell you to stop:
 6. Go to step 1.
 ```
 
-Then, in a terminal:
+Then, in a terminal (`dual-paper-preflight` lists anything still blocking the start, and
+`universe-verify` queues a scan of candidate pairs that have no recent observation):
 
 ```powershell
 python run_bot.py dual-paper-start
+```
+
+```powershell
+python run_bot.py dual-paper-preflight
 ```
 
 ```powershell
