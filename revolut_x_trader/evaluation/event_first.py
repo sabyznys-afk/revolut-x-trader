@@ -86,6 +86,7 @@ def _floor_to_step(qty: float, step: float) -> float:
 
 def _row_to_event(row: sqlite3.Row) -> NewsEvent:
     d = dict(row)
+    raw_rel = d.get("source_reliability")
     return NewsEvent(
         id=d["id"],
         cluster_key=d["cluster_key"],
@@ -105,7 +106,7 @@ def _row_to_event(row: sqlite3.Row) -> NewsEvent:
         independent_origins=json.loads(d.get("independent_origins_json") or "[]"),
         source_urls=json.loads(d.get("source_urls_json") or "[]"),
         highest_tier=d.get("highest_tier") or "wire",
-        source_reliability=float(d.get("source_reliability") if d.get("source_reliability") is not None else 0.7),
+        source_reliability=float(raw_rel) if raw_rel is not None else 0.7,
         categories=json.loads(d.get("categories_json") or "[]"),
         affected_assets=json.loads(d.get("affected_assets_json") or "[]"),
         sentiment=d.get("sentiment") or "NEUTRAL",
