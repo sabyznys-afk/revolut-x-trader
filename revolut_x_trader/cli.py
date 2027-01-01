@@ -326,8 +326,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "paper-supervisor-check":
-        sup = ProcessSupervisor(config, db, config_path=args.config)
-        print(json.dumps(sup.check(auto_restart=args.auto_restart), indent=2))
+        supervisor = ProcessSupervisor(config, db, config_path=args.config)
+        print(json.dumps(supervisor.check(auto_restart=args.auto_restart), indent=2))
         return 0
 
     if args.command == "paper-checkpoint-report":

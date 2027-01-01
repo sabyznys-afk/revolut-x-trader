@@ -494,7 +494,7 @@ class ProcessSupervisor:
         self.db = db
         self.config_path = config_path
         self.data_dir = config.resolve_path(config.storage.database_path).parent
-        self.daemons = {
+        self.daemons: dict[str, dict[str, Any]] = {
             "research_daemon": {
                 "lock_path": self.data_dir / "research_daemon.lock",
                 "pid_path": self.data_dir / "research_daemon.pid",
