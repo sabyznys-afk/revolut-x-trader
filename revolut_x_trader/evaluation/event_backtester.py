@@ -21,6 +21,23 @@ from revolut_x_trader.models import Candle, InvestmentThesis, NewsEvent
 BUY_DECISIONS = ("STRONG_BUY", "BUY")
 STUDY_HORIZONS_H = (1, 4, 24)
 MIN_TRADES_FOR_SHARPE = 30
+OUT_OF_SAMPLE_FRACTION = 0.3
+
+
+def _correlation_before(a: list[Candle], b: list[Candle], ts: int, bars: int = 720) -> Optional[float]:
+    """Correlation of returns using only bars that had closed before `ts`."""
+    left = {c.timestamp: c.close for c in a if c.timestamp < ts}
+    right = {c.timestamp: c.close for c in b if c.timestamp < ts}
+    stamps = sorted(set(left) & set(right))[-(bars + 1):-1]  # the bar containing ts is not closed
+    if len(stamps) < 48:
+        return None
+    x = [left[t2] / left[t1] - 1.0 for t1, t2 in zip(stamps, stamps[1:])]
+    y = [right[t2] / right[t1] - 1.0 for t1, t2 in zip(stamps, stamps[1:])]
+    sx, sy = pstdev(x), pstdev(y)
+    if sx == 0 or sy == 0:
+        return None
+    mx, my = mean(x), mean(y)
+    return mean((i - mx) * (j - my) for i, j in zip(x, y)) / (sx * sy)
 
 
 def _to_unix(iso_ts: Optional[str]) -> Optional[int]:
@@ -63,6 +80,9 @@ class EventDrivenBacktester:
         max_thesis_lag_hours: int = 6,
         max_entry_gap_hours: int = 6,
         stop_atr_multiplier: float = 1.5,
+        min_order_eur: float = 10.0,
+        max_correlated_exposure_pct: float = 40.0,
+        correlation_threshold: float = 0.8,
     ):
         self.fee_rate = fee_bps / 10000.0
         self.cost_rate = (spread_bps / 2.0 + slippage_bps) / 10000.0
@@ -77,6 +97,9 @@ class EventDrivenBacktester:
         self.max_thesis_lag_hours = max_thesis_lag_hours
         self.max_entry_gap_hours = max_entry_gap_hours
         self.stop_atr_multiplier = stop_atr_multiplier
+        self.min_order_eur = min_order_eur
+        self.max_correlated_exposure_pct = max_correlated_exposure_pct
+        self.correlation_threshold = correlation_threshold
 
     # --- 1. descriptive study -----------------------------------------------------
     def price_reaction_study(
@@ -187,7 +210,47 @@ class EventDrivenBacktester:
                 "trades": [],
             }
 
-        return {**base, **self._simulate(events, entries, series, quote, eur_usd_by_day or {}, regimes, skipped)}
+        result = self._simulate(events, entries, series, quote, eur_usd_by_day or {}, regimes, skipped)
+        first = min(e[0] for e in entries)
+        result["benchmark_btc_buy_and_hold"] = self._benchmark(series.get(f"BTC-{quote}", []), first)
+        result["sample_split"] = self._split(result["trades"])
+        return {**base, **result}
+
+    def _benchmark(self, btc: list[Candle], from_ts: int) -> dict[str, Any]:
+        """Same starting point and costs: buy BTC at the first entry bar, sell at the last close."""
+        window = [c for c in btc if c.timestamp >= from_ts]
+        if len(window) < 2:
+            return {"available": False, "reason": "No BTC candles over the traded period."}
+        paid = window[0].open * (1.0 + self.cost_rate) * (1.0 + self.fee_rate)
+        received = window[-1].close * (1.0 - self.cost_rate) * (1.0 - self.fee_rate)
+        peak, drawdown = window[0].open, 0.0
+        for c in window:
+            peak = max(peak, c.close)
+            drawdown = max(drawdown, (peak - c.close) / peak * 100.0)
+        return {
+            "available": True, "from_ts": window[0].timestamp, "to_ts": window[-1].timestamp,
+            "return_pct": round((received / paid - 1.0) * 100.0, 4), "max_drawdown_pct": round(drawdown, 4),
+        }
+
+    @staticmethod
+    def _split(trades: list[dict[str, Any]]) -> dict[str, Any]:
+        """Chronological hold-out. Nothing is fitted to either part, so this measures stability only."""
+        ordered = sorted(trades, key=lambda t: t["entry_bar_ts"])
+        cut = len(ordered) - max(1, round(len(ordered) * OUT_OF_SAMPLE_FRACTION)) if len(ordered) >= 2 else len(ordered)
+
+        def part(rows: list[dict[str, Any]]) -> dict[str, Any]:
+            return {
+                "trades": len(rows),
+                "net_pnl_eur": round(sum(t["net_pnl_eur"] for t in rows), 4),
+                "expectancy_eur": round(mean(t["net_pnl_eur"] for t in rows), 4) if rows else None,
+                "win_rate_pct": round(sum(t["net_pnl_eur"] > 0 for t in rows) / len(rows) * 100.0, 2) if rows else None,
+            }
+
+        return {
+            "method": "chronological 70/30 hold-out; no parameters are fitted",
+            "in_sample": part(ordered[:cut]), "out_of_sample": part(ordered[cut:]),
+            "sufficient": len(ordered) >= MIN_TRADES_FOR_SHARPE,
+        }
 
     def _simulate(
         self,
@@ -278,8 +341,16 @@ class EventDrivenBacktester:
                     max(0.0, eq * self.max_total_exposure_pct / 100.0 - invested),
                     cash / (1.0 + self.fee_rate + fx_cost_rate),
                 )
-                if reason is None and size < 10.0:
-                    reason = "No capital or exposure headroom."
+                linked = sum(
+                    p["notional"] for other_pair, p in open_pos.items()
+                    if (corr := _correlation_before(series[pair], series[other_pair], ts)) is None or corr >= self.correlation_threshold
+                )
+                headroom = max(0.0, eq * self.max_correlated_exposure_pct / 100.0 - linked)
+                if reason is None and linked and headroom < self.min_order_eur:
+                    reason = "Correlated exposure limit reached."
+                size = min(size, headroom)
+                if reason is None and size < self.min_order_eur:
+                    reason = f"Executable €{size:.2f} is below the minimum order, or no capital/exposure headroom."
                 if reason or px_rate is None:
                     skipped.append({"event_id": ev.id, "pair": pair, "reason": reason or "No FX rate."})
                     continue
@@ -382,6 +453,7 @@ class EventDrivenBacktester:
             "sharpe_per_trade": sharpe,
             "max_drawdown_pct": round(max_dd, 4),
             "avg_trade_return_pct": round(mean(returns), 4) if returns else None,
+            "expectancy_eur": round(mean(t["net_pnl_eur"] for t in trades), 4) if trades else None,
             "avg_holding_hours": round(mean(t["holding_hours"] for t in trades), 2) if trades else None,
             "total_fees_eur": round(sum(t["entry_fee_eur"] + t["exit_fee_eur"] for t in trades), 4),
             "total_fx_cost_eur": round(sum(t["fx_cost_eur"] for t in trades), 4),

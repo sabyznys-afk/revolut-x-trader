@@ -235,3 +235,19 @@ def test_replay_refuses_hindsight_theses_and_missing_fx():
         events, candles, quote_currency="USD", theses=theses, eur_usd_by_day={_iso(36_000 + i * 86400)[:10]: 1.1 for i in range(6)}
     )
     assert with_fx["evaluable"] and with_fx["total_fx_cost_eur"] > 0
+
+
+def test_replay_reports_benchmark_and_chronological_hold_out():
+    from revolut_x_trader.evaluation.event_backtester import EventDrivenBacktester, _correlation_before
+    from revolut_x_trader.models import Candle
+
+    bars = [Candle(pair="BTC-EUR", timestamp=3600 * i, open=100 + i % 5, high=106, low=99, close=100 + i % 5) for i in range(200)]
+    bench = EventDrivenBacktester()._benchmark(bars, 3600 * 10)
+    assert bench["available"] and bench["max_drawdown_pct"] > 0
+    assert EventDrivenBacktester()._benchmark(bars, 3600 * 500)["available"] is False
+    assert _correlation_before(bars, bars, 3600 * 150) > 0.99
+    assert _correlation_before(bars, bars, 3600 * 20) is None  # too little history before the decision
+    trades = [{"entry_bar_ts": i, "net_pnl_eur": 10.0 if i < 7 else -10.0} for i in range(10)]
+    split = EventDrivenBacktester._split(trades)
+    assert split["in_sample"]["net_pnl_eur"] == 70 and split["out_of_sample"]["net_pnl_eur"] == -30
+    assert split["sufficient"] is False

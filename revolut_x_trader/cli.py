@@ -13,6 +13,7 @@ from revolut_x_trader.evaluation.event_backtester import EventDrivenBacktester
 from revolut_x_trader.logging_setup import setup_logging
 from revolut_x_trader.market.data_feed import MarketDataFeed
 from revolut_x_trader.engine.preflight import preflight
+from revolut_x_trader.evaluation.replay import run_account_backtests
 from revolut_x_trader.research.expectations import ExpectationStore
 from revolut_x_trader.research.market_data import current_observations, import_observations
 from revolut_x_trader.research.social_x import XConnector
@@ -77,6 +78,9 @@ def main(argv: list[str] | None = None) -> int:
     p_eval_ev = sub.add_parser("eval-events", help="Run zero-look-ahead event-driven historical evaluator on stored timestamped news")
     p_eval_ev.add_argument("--quote", choices=["EUR", "USD"], default="EUR")
     p_eval_ev.add_argument("--hold-hours", type=int, default=24)
+    p_bt = sub.add_parser("dual-paper-backtest", help="Replay recorded theses separately for PAPER_LARGE and PAPER_SMALL")
+    p_bt.add_argument("--quote", choices=["EUR", "USD"], default="EUR")
+    p_bt.add_argument("--hold-hours", type=int, default=72)
     p_dp_reset = sub.add_parser("dual-paper-reset", help="Reset ONE paper account (requires exact --confirm)")
     p_dp_reset.add_argument("--account", required=True, choices=["PAPER_LARGE", "PAPER_SMALL"])
     p_dp_reset.add_argument("--confirm", required=True)
@@ -268,6 +272,10 @@ def main(argv: list[str] | None = None) -> int:
         report = bt.evaluate(events, candles_by_pair, quote_currency=quote, theses=theses)
         report["price_data_source"] = "Kraken public OHLC (research only; not Revolut X observations), about 30 days of hourly bars."
         print(json.dumps(report, indent=2))
+        return 0
+
+    if args.command == "dual-paper-backtest":
+        print(json.dumps(run_account_backtests(config, db, args.quote, args.hold_hours), indent=2))
         return 0
 
     if args.command == "dual-paper-reset":
