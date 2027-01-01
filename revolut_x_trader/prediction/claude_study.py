@@ -1,6 +1,6 @@
 """Claude Opus 5.6, Gemma and the quantitative model on the same post-cutoff events (docs/CLAUDE_OPUS_PROTOCOL.md).
 
-python -m revolut_x_trader.prediction.claude_study sample|estimate|gemma|claude|probe|evaluate <data folder> [options]
+python -m revolut_x_trader.prediction.claude_study sample|estimate|gemma|claude|probe|import|evaluate <data folder> [options]
 
 Nothing here trades. The sample, packets and rules are fixed before any answer is scored.
 """
@@ -11,6 +11,7 @@ import argparse
 import json
 import time
 from dataclasses import replace
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Optional
 
@@ -19,7 +20,7 @@ import numpy as np
 
 from revolut_x_trader.config import load_config
 from revolut_x_trader.prediction import packets
-from revolut_x_trader.prediction.claude import PRICE, BudgetExceeded, ClaudeProvider, ClaudeUnavailable, Ledger, blockers
+from revolut_x_trader.prediction.claude import MODEL, PRICE, BudgetExceeded, ClaudeProvider, ClaudeUnavailable, Ledger, blockers, cost_usd
 from revolut_x_trader.prediction.evaluation import DOWN, HORIZONS, UP, Costs, block_bootstrap_mean, brier, classes, ece, holm, log_loss, simulate, summarize
 from revolut_x_trader.prediction.events import EventSample, event_samples, load_stories
 from revolut_x_trader.prediction.experiments import TRAIN_START
@@ -100,7 +101,8 @@ def ask_gemma(p: Packet, base_url: str = "http://127.0.0.1:11434") -> dict[str, 
 
 
 def collect(ps: list[Packet], arm: str, out: Path, ask: Callable[[Packet], dict[str, Any]], log: Callable[[str], None] = print) -> int:
-    """Resumable. One answer per packet and arm, unusable answers included, so nothing is quietly retried."""
+    """Resumable. One answer per packet and arm, unusable answers included, so nothing is quietly retried.
+    Only a call that ended without an answer (status "error: ...") is made again."""
     done = {(r["packet_id"], r["arm"]) for r in read(out)}
     n = 0
     with out.open("a", encoding="utf-8", newline="\n") as fh:
@@ -117,7 +119,47 @@ def collect(ps: list[Packet], arm: str, out: Path, ask: Callable[[Packet], dict[
 
 
 def read(path: Path) -> list[dict[str, Any]]:
-    return [json.loads(t) for t in path.read_text(encoding="utf-8").splitlines() if t.strip()] if path.exists() else []
+    """Answers, usable or not. Calls that failed without an answer stay in the file but do not count as one."""
+    rows = [json.loads(t) for t in path.read_text(encoding="utf-8").splitlines() if t.strip()] if path.exists() else []
+    return [r for r in rows if not r["status"].startswith("error")]
+
+
+def from_claude_code(ps: list[Packet], run: Path, out: Path) -> dict[str, int]:
+    """Take over a Claude Code workflow run: one agent per packet, prompt = the packet's facts, no other tool than the
+    one that returns the answer. The app puts one line of its own above the packet and indents it by two spaces; any
+    other difference is rejected. The transcript, not the script, decides what counts. Cost is at API list prices."""
+    by_prompt, done = {"\n".join("  " + t for t in p.facts.split("\n")): p for p in ps}, {(r["packet_id"], r["arm"]) for r in read(out)}
+    results = {}
+    for line in (run / "journal.jsonl").read_text(encoding="utf-8").splitlines():
+        e = json.loads(line)
+        if e["type"] == "result":
+            results[e["agentId"]] = e
+    count = {"ok": 0, "invalid": 0, "already_stored": 0, "not_a_packet": 0}
+    with out.open("a", encoding="utf-8", newline="\n") as fh:
+        for agent, e in results.items():
+            log = [json.loads(t) for t in (run / f"agent-{agent}.jsonl").read_text(encoding="utf-8").splitlines()]
+            first = log[0]["message"]["content"]
+            text = first if isinstance(first, str) else "".join(b.get("text", "") for b in first)
+            p = next((q for prompt, q in by_prompt.items() if text.endswith(":\n" + prompt)), None)
+            if p is None:
+                count["not_a_packet"] += 1
+                continue
+            if (p.id, "claude_single") in done:
+                count["already_stored"] += 1
+                continue
+            replies = {r["message"]["id"]: r["message"] for r in log if r.get("type") == "assistant"}
+            tools = {b["name"] for r in log if r.get("type") == "assistant" for b in r["message"]["content"] if b.get("type") == "tool_use"}
+            models = {m["model"] for m in replies.values()}
+            use = [sum(int(m["usage"].get(k) or 0) for m in replies.values()) for k in ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens", "output_tokens")]
+            bad = packets.problems(e["result"], packets.ANALYST_SCHEMA)
+            bad += [f"used {t}" for t in sorted(tools - {"StructuredOutput"})] + [f"answered by {m}" for m in sorted(models - {MODEL})]
+            status = "invalid: " + ", ".join(bad[:3]) if bad else "ok"
+            count["invalid" if bad else "ok"] += 1
+            meta = {"route": "claude_code", "model": "/".join(sorted(models)), "prompt_version": packets.PROMPT_VERSION, "effort": "medium", "attempts": len(replies), **dict(zip(("input_tokens", "cache_write_tokens", "cache_read_tokens", "output_tokens"), use))}
+            took = datetime.fromisoformat(log[-1]["timestamp"].replace("Z", "+00:00")) - datetime.fromisoformat(log[0]["timestamp"].replace("Z", "+00:00"))
+            fh.write(json.dumps({"packet_id": p.id, "packet_sha256": p.sha256, "arm": "claude_single", "seconds": round(took.total_seconds(), 1), "status": status,
+                                 "data": None if bad else e["result"], "cost_usd": cost_usd(*use), "meta": meta}, ensure_ascii=False) + "\n")  # fmt: skip
+    return count
 
 
 def estimate(ps: list[Packet], thinking_tokens: int = 1500, answer_tokens: int = 1300) -> dict[str, Any]:
@@ -251,11 +293,12 @@ def _quant(root: Path, panel: Panel, ps: list[Packet]) -> tuple[list[dict[str, A
 
 def main(argv: Optional[list[str]] = None) -> int:
     ap = argparse.ArgumentParser(prog="claude_study")
-    ap.add_argument("action", choices=["sample", "estimate", "gemma", "claude", "probe", "evaluate"])
+    ap.add_argument("action", choices=["sample", "estimate", "gemma", "claude", "probe", "import", "evaluate"])
     ap.add_argument("root", type=Path)
     ap.add_argument("--arm", choices=sorted(ARMS), default="claude_single")
     ap.add_argument("--limit", type=int, default=None)
     ap.add_argument("--config", default=None)
+    ap.add_argument("--run", type=Path, default=None, help="Transcript folder of a Claude Code workflow run, for import")
     a = ap.parse_args(argv)
     sample, answers_file = a.root / "post_cutoff_packets.jsonl", a.root / "post_cutoff_answers.jsonl"
     if a.action == "sample":
@@ -271,6 +314,10 @@ def main(argv: Optional[list[str]] = None) -> int:
         print(json.dumps(estimate(ps), indent=1))
     elif a.action == "gemma":
         collect(ps[: a.limit], "gemma_single", answers_file, ask_gemma, lambda s: print(s, flush=True))
+    elif a.action == "import":
+        if a.run is None:
+            ap.error("import needs --run")
+        print(json.dumps(from_claude_code(ps, a.run, answers_file)))
     elif a.action in ("claude", "probe"):
         cfg = load_config(a.config).claude
         missing = blockers(cfg)

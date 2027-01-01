@@ -300,3 +300,38 @@ def test_cli_without_a_key_reports_the_blocker_and_exits_with_an_error(tmp_path:
 def test_claude_settings_do_not_touch_the_accounts_or_the_live_switches() -> None:
     c: AppConfig = load_config()
     assert c.mode == "RESEARCH" and not c.live_trading.user_acknowledged_risks and c.dual_paper.strategy_name == "PAPER_NEWS_MACRO_V1"
+
+
+# --- answers taken over from a Claude Code run --------------------------------------------------------------------
+def _agent(run: Path, name: str, prompt: str, data: Any, tools: tuple[str, ...] = ("StructuredOutput",), model: str = claude.MODEL) -> None:
+    shown = "[Workflow harness] The computed task text follows:\n" + "\n".join("  " + t for t in prompt.split("\n"))
+    usage = {"input_tokens": 2, "cache_creation_input_tokens": 1000, "cache_read_input_tokens": 0, "output_tokens": 100}
+    blocks = [{"type": "tool_use", "name": t} for t in tools]
+    log = [
+        {"type": "user", "timestamp": "2027-01-01T15:00:00Z", "message": {"content": shown}},
+        *({"type": "assistant", "timestamp": "2027-01-01T15:00:09Z", "message": {"id": "m1", "model": model, "usage": usage, "content": [b]}} for b in blocks),
+    ]
+    (run / f"agent-{name}.jsonl").write_text("\n".join(json.dumps(x) for x in log), encoding="utf-8")
+    with (run / "journal.jsonl").open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"type": "result", "agentId": name, "result": data}) + "\n")
+
+
+def test_claude_code_answers_count_only_with_the_exact_packet_the_right_model_and_no_other_tool(tmp_path: Path) -> None:
+    good, searched, other = packet("Good"), packet("Searched"), packet("Other model")
+    searched, other = (claude_study.replace(p, id=i) for p, i in ((searched, "b"), (other, "c")))
+    _agent(tmp_path, "a", good.facts, answer())
+    _agent(tmp_path, "b", searched.facts, answer(), ("WebSearch", "StructuredOutput"))
+    _agent(tmp_path, "c", other.facts, answer(), model="claude-opus-4-8")
+    _agent(tmp_path, "d", good.facts + " and a hint", answer())
+    out = tmp_path / "answers.jsonl"
+    assert claude_study.from_claude_code([good, searched, other], tmp_path, out) == {"ok": 1, "invalid": 2, "already_stored": 0, "not_a_packet": 1}
+    rows = {r["packet_id"]: r for r in claude_study.read(out)}
+    assert rows[good.id]["data"] and rows[good.id]["cost_usd"] == pytest.approx((2 * 4 + 1000 * 5 + 100 * 20) / 1e6)  # one reply in two log lines is paid once
+    assert rows["b"]["status"] == "invalid: used WebSearch" and rows["c"]["data"] is None
+    assert claude_study.from_claude_code([good, searched, other], tmp_path, out)["already_stored"] == 3
+
+
+def test_a_call_without_an_answer_is_made_again_but_an_answer_is_final(tmp_path: Path) -> None:
+    replies = [{"status": "error: HTTPStatusError", "data": None, "cost_usd": 0.0, "meta": {}}, {"status": "ok", "data": answer(), "cost_usd": 0.0, "meta": {}}]
+    asked = [claude_study.collect([packet()], "gemma_single", tmp_path / "a.jsonl", lambda p: replies.pop(0), lambda s: None) for _ in range(3)]
+    assert asked == [1, 1, 0] and len(claude_study.read(tmp_path / "a.jsonl")) == 1

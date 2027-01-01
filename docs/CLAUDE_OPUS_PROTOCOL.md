@@ -83,8 +83,8 @@ Recorded on 2027-01-01, before any provider's answer had been scored.
    (`medium`), instructions, packet text, answer format and validator are the ones fixed above. Differences:
    - Each event goes to its own new agent, whose only tool returns the answer. No agent sees another event or this
      study's conversation.
-   - The app adds its own text: general rules, the working folder's name, today's date and an index of the owner's
-project notes. Repeated checks with one invented event listed what is visible. No market data and no
+   - The app adds its own text: a line above the packet saying that a script produced it, general rules, the working folder's name, today's date and an index of the owner's
+     project notes. Repeated checks with one invented event listed what is visible. No market data and no
      conversation is, but one index line says that an "AI prediction study ... found no edge". It could not be removed
      for this session. It may push Claude towards even odds and NO_TRADE, so few BUYs here are not clean evidence of
      caution, and a weak result is not clean evidence against the API version.
