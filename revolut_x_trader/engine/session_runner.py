@@ -104,7 +104,12 @@ class SevenDayPaperSessionRunner:
             session.status = "COMPLETED"
             self.db.save_paper_session(session)
             self.db.log_event("session", f"Session {session.id} reached its end and was closed.")
-        return {"timestamp": utc_now_iso(), "session_completed": True, "reports": self.dual.write_daily_reports()}
+        return {
+            "timestamp": utc_now_iso(),
+            "session_completed": True,
+            "reports": self.dual.write_daily_reports(),
+            "experiment_report": self.dual.write_experiment_report(session),
+        }
 
     def _ensure_scan_job(self) -> str:
         pairs = Universe(self.config, self.db).active_pairs()

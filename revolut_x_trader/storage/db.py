@@ -162,6 +162,15 @@ CREATE TABLE IF NOT EXISTS asset_universe (
     payload_json TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS position_monitoring (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id TEXT NOT NULL,
+    pair TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    payload_json TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_monitoring_account ON position_monitoring(account_id, pair, id DESC);
+
 CREATE TABLE IF NOT EXISTS market_expectations (
     release_id TEXT PRIMARY KEY,
     published_at TEXT NOT NULL,
@@ -1229,6 +1238,22 @@ class Database:
         with self.connect() as conn:
             rows = conn.execute("SELECT payload_json FROM market_observations ORDER BY observed_at DESC LIMIT ?", (limit,)).fetchall()
         return [MarketObservation.model_validate_json(r["payload_json"]) for r in rows]
+
+    # --- position monitoring audit -----------------------------------------
+    def save_position_monitoring(self, row: dict[str, Any]) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                "INSERT INTO position_monitoring(account_id, pair, created_at, payload_json) VALUES (?, ?, ?, ?)",
+                (row["account_id"], row["pair"], row["created_at"], json.dumps(row)),
+            )
+
+    def list_position_monitoring(self, account_id: str, pair: Optional[str] = None, limit: int = 100) -> list[dict[str, Any]]:
+        query, args = "SELECT payload_json FROM position_monitoring WHERE account_id = ?", [account_id]
+        if pair:
+            query, args = query + " AND pair = ?", [*args, pair]
+        with self.connect() as conn:
+            rows = conn.execute(query + " ORDER BY id DESC LIMIT ?", (*args, limit)).fetchall()
+        return [json.loads(r["payload_json"]) for r in rows]
 
     # --- asset universe ------------------------------------------------------
     def save_universe_entry(self, row: dict[str, Any]) -> None:

@@ -12,6 +12,7 @@ from revolut_x_trader.engine.session_runner import SevenDayPaperSessionRunner
 from revolut_x_trader.evaluation.event_backtester import EventDrivenBacktester
 from revolut_x_trader.logging_setup import setup_logging
 from revolut_x_trader.market.data_feed import MarketDataFeed
+from revolut_x_trader.engine.preflight import preflight
 from revolut_x_trader.research.expectations import ExpectationStore
 from revolut_x_trader.research.market_data import current_observations, import_observations
 from revolut_x_trader.research.social_x import XConnector
@@ -67,6 +68,7 @@ def main(argv: list[str] | None = None) -> int:
     p_dp_cycle.add_argument("--no-ai", action="store_true")
     sub.add_parser("dual-paper-status", help="Print side-by-side PAPER_LARGE vs PAPER_SMALL comparison")
     sub.add_parser("dual-paper-report", help="Write daily JSON reports for both accounts and comparison")
+    sub.add_parser("dual-paper-preflight", help="What still blocks the seven-day forward experiment")
     sub.add_parser("dual-paper-runner-status", help="Print 7-day forward paper session runner status")
     p_dp_daemon = sub.add_parser("dual-paper-daemon", help="Run persistent 7-day dual paper session runner (read-only browser scans, NO real orders)")
     p_dp_daemon.add_argument("--interval", type=int, default=300)
@@ -224,6 +226,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "dual-paper-report":
         print(json.dumps(dual_paper.write_daily_reports(), indent=2))
         return 0
+
+    if args.command == "dual-paper-preflight":
+        result = preflight(dual_paper)
+        print(json.dumps(result, indent=2))
+        return 0 if result["ready"] else 1
 
     if args.command == "dual-paper-runner-status":
         runner = SevenDayPaperSessionRunner(config, db, dual_paper=dual_paper)

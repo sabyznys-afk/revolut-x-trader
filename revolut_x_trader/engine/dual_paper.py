@@ -24,6 +24,7 @@ from revolut_x_trader.market.fx import FxRateService, decompose_pnl_eur, quote_t
 from revolut_x_trader.market.indicators import analyze_technicals, compute_correlations
 from revolut_x_trader.market.macro_context import MacroContextService
 from revolut_x_trader.engine.allocator import correlated_exposure_eur, rank
+from revolut_x_trader.engine.preflight import activation_blockers
 from revolut_x_trader.market.quality import check_snapshot
 from revolut_x_trader.market.scan_proof import verify_scan
 from revolut_x_trader.news.evidence import EvidenceFetcher
@@ -550,8 +551,18 @@ class DualPaperEngine:
             if invalidate:
                 self._invalidate_thesis(pos.thesis_id)
 
+            # An exit asked for earlier stays asked for until a valid price can fill it.
+            pending = self._pending_exit(account_id, pos)
+            expired = bool(pos.thesis_expires_at and now >= _parse_iso(pos.thesis_expires_at))
             if snap is None or not self._fresh(snap):
-                # No trustworthy price: never fabricate an exit fill. Flag it and retry next tick.
+                # No trustworthy price: never fabricate an exit fill. Keep the request and retry next tick.
+                exit_reason = exit_reason or ("THESIS_HORIZON_EXPIRED" if expired else None) or pending
+                if exit_reason:
+                    self.db.set_state(self._pending_key(account_id, pos), exit_reason)
+                self._record_monitoring(
+                    account_id, pos, "PENDING_EXIT_DATA" if exit_reason else "NO_ACTION",
+                    exit_reason or "No fresh validated price: stop and target could not be checked.",
+                )
                 if exit_reason:
                     self.db.log_event(
                         "dual_paper",
@@ -560,6 +571,7 @@ class DualPaperEngine:
                     )
                 continue
 
+            exit_reason = pending or exit_reason  # report why the exit was first requested
             bid = snap.best_bid or 0.0
             if exit_reason is None and pos.stop_loss_quote and bid <= pos.stop_loss_quote:
                 exit_reason = "STOP_LOSS_HIT"
@@ -571,9 +583,45 @@ class DualPaperEngine:
             if exit_reason:
                 trd = self._close_position(acct, pos, bid, fx_rate, reason=exit_reason)
                 if trd:
+                    self.db.set_state(self._pending_key(account_id, pos), "")
+                    self._record_monitoring(account_id, pos, "EXIT", exit_reason, bid, fx_rate)
                     exits.append(trd.model_dump())
                     acct = self.db.get_paper_account(account_id) or acct
+                else:
+                    self.db.set_state(self._pending_key(account_id, pos), exit_reason)
+                    self._record_monitoring(account_id, pos, "PENDING_EXIT_DATA", f"{exit_reason}: could not be filled", bid, fx_rate)
+            else:
+                self._record_monitoring(account_id, pos, "HOLD", "Thesis intact; no exit condition met.", bid, fx_rate)
         return exits
+
+    @staticmethod
+    def _pending_key(account_id: str, pos: PaperAccountPosition) -> str:
+        return f"pending_exit:{account_id}:{pos.pair}:{pos.opened_at}"  # one position, never its successor
+
+    def _pending_exit(self, account_id: str, pos: PaperAccountPosition) -> Optional[str]:
+        return self.db.get_state(self._pending_key(account_id, pos), "") or None
+
+    def _record_monitoring(
+        self,
+        account_id: str,
+        pos: PaperAccountPosition,
+        outcome: str,
+        reason: str,
+        bid: Optional[float] = None,
+        fx_rate: Optional[FxRate] = None,
+    ) -> None:
+        fx = 1.0 if pos.quote_currency == "EUR" else (fx_rate.rate if fx_rate and fx_rate.available else None)
+        row: dict[str, Any] = {
+            "account_id": account_id, "pair": pos.pair, "created_at": utc_now_iso(), "outcome": outcome,
+            "reason": reason, "mark_bid_quote": bid, "stop_loss_quote": pos.stop_loss_quote,
+            "take_profit_quote": pos.take_profit_quote, "thesis_expires_at": pos.thesis_expires_at,
+            "pnl_eur": None, "risk_to_stop_eur": None,
+        }
+        if bid and fx:
+            row["pnl_eur"] = round(pos.quantity_base * bid / fx - pos.cost_basis_eur, 2)
+            if pos.stop_loss_quote:
+                row["risk_to_stop_eur"] = round(max(0.0, bid - pos.stop_loss_quote) * pos.quantity_base / fx, 2)
+        self.db.save_position_monitoring(row)
 
     def evaluate_account_for_signal(
         self,
@@ -1171,7 +1219,11 @@ class DualPaperEngine:
 
         # The seven-day clock starts at the first fully validated Revolut X scan.
         if session.status == "PAUSED" and proof.ok and not stopped and session.strategy_name == self.config.dual_paper.strategy_name:
-            session = self.activate_session()
+            blockers = activation_blockers(self, require_model=intel["use_ai"])
+            if blockers:
+                self.db.log_event("dual_paper", "Session not started: " + "; ".join(blockers), level="WARNING")
+            else:
+                session = self.activate_session()
 
         exits_by_acct = {aid: self.manage_open_positions(aid, snapshots, news_events, fx_rate) for aid in accounts}
 
@@ -1416,6 +1468,28 @@ class DualPaperEngine:
                 "note": "Ledgers are strictly isolated; absolute EUR profits and percentage returns are reported separately.",
             },
         }
+
+    def write_experiment_report(self, session: PaperSessionRecord) -> str:
+        """End-of-experiment comparison of the two accounts. Open positions are shown, not closed."""
+        comparison = self.get_comparison_summary()
+        accounts = comparison["accounts"]
+        keys = (
+            "starting_capital_eur", "current_equity_eur", "return_pct", "realized_pnl_eur", "unrealized_pnl_eur",
+            "trading_fees_eur", "fx_costs_eur", "max_drawdown_pct", "trade_count", "closed_trade_count",
+            "win_rate_pct", "profit_factor", "open_positions_count", "skipped_decisions_count", "reconciled", "stale_marks",
+        )
+        closed = min(accounts[a]["closed_trade_count"] for a in ("PAPER_LARGE", "PAPER_SMALL"))
+        report = {
+            "session": session.model_dump(),
+            "accounts": {a: {k: accounts[a][k] for k in keys} for a in ("PAPER_LARGE", "PAPER_SMALL")},
+            "open_positions": {a: accounts[a]["positions"] for a in ("PAPER_LARGE", "PAPER_SMALL")},
+            "sample_warning": None if closed >= 30 else f"Only {closed} closed trades: no conclusion about profitability is supported.",
+            "generated_at": utc_now_iso(),
+        }
+        out = self.config.resolve_path(self.config.dual_paper.reports_dir) / "experiments" / f"{session.id}.json"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(json.dumps(report, indent=2, ensure_ascii=False), encoding="utf-8")
+        return str(out)
 
     def write_daily_reports(self, day_str: Optional[str] = None) -> dict[str, str]:
         day = day_str or datetime.now(timezone.utc).strftime("%Y-%m-%d")
