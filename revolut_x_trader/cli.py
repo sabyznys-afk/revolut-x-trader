@@ -30,7 +30,8 @@ from revolut_x_trader.logging_setup import setup_logging
 from revolut_x_trader.market.data_feed import MarketDataFeed
 from revolut_x_trader.engine.preflight import preflight
 from revolut_x_trader.evaluation.replay import run_account_backtests
-from revolut_x_trader.prediction import shadow
+from revolut_x_trader.prediction import claude_shadow, shadow
+from revolut_x_trader.prediction.claude import ClaudeProvider, ClaudeUnavailable, Ledger, blockers
 from revolut_x_trader.research.expectations import ExpectationStore
 from revolut_x_trader.research.market_data import current_observations, import_observations
 from revolut_x_trader.research.social_x import XConnector
@@ -38,6 +39,45 @@ from revolut_x_trader.research.universe import Universe
 from revolut_x_trader.research.service import ResearchService, research_status, source_health
 from revolut_x_trader.risk.guardrails import RiskManager
 from revolut_x_trader.storage.db import Database
+
+
+def run_claude_shadow(config: AppConfig, args: argparse.Namespace) -> int:
+    """Optional and paid. Outcomes of stored forecasts are added even when Claude itself is unavailable."""
+    source = config.resolve_path(args.source_db or config.storage.database_path)
+    if not source.exists():
+        print(json.dumps({"error": "The experiment database does not exist; nothing to shadow."}))
+        return 1
+    missing = blockers(config.claude)
+    ledger = Ledger(config.resolve_path(args.ledger), config.claude.max_budget_usd, config.claude.max_tokens_per_event)
+    engine = claude_shadow.open_shadow(config, config.resolve_path(args.shadow_db), source)
+    try:
+        if args.action == "status":
+            print(json.dumps({"strategy": claude_shadow.STRATEGY, "available": not missing, "because": missing, "ledger": ledger.summary()}, indent=2))
+            return 0
+        if args.action == "verify":
+            intact = engine.verify_chain()
+            print(json.dumps({"record_intact": intact}))
+            return 0 if intact else 1
+        if args.action == "report":
+            print(json.dumps(engine.report() | {"ledger": ledger.summary()}, indent=2, ensure_ascii=False))
+            return 0
+        if config.resolve_path(config.storage.emergency_stop_file).exists() or shadow.emergency_stopped(source):
+            print(json.dumps({"skipped": "EMERGENCY STOP is active"}))
+            return 0
+        panel, _ = engine.panel_source()
+        out: dict[str, object] = {"resolved": engine.resolve(panel)}
+        try:
+            out |= engine.ask(panel, ClaudeProvider(config.claude, ledger))
+        except ClaudeUnavailable as exc:
+            out["stopped"] = str(exc)
+        print(json.dumps(out | {"ledger": ledger.summary()}, ensure_ascii=False))
+        return 2 if out["stopped"] else 0
+    except (httpx.HTTPError, RuntimeError, ValueError, sqlite3.OperationalError) as exc:
+        print(json.dumps({"error": f"{type(exc).__name__}: {exc}"}))
+        return 1
+    finally:
+        engine.close()
+        ledger.close()
 
 
 def run_ai_shadow(config: AppConfig, args: argparse.Namespace) -> int:
@@ -150,6 +190,11 @@ def main(argv: list[str] | None = None) -> int:
     p_ai.add_argument("--model", default=None, help="Model file (defaults to the bundled one)")
     p_ai.add_argument("--llm", action="store_true", help="Also record the local Gemma committee's opinion (never used in a decision)")
     p_ai.add_argument("--interval", type=int, default=0, help="Repeat every N seconds (minimum 300); 0 runs once")
+    p_cl = sub.add_parser("claude-shadow", help="PAPER_CLAUDE_OPUS_V1: optional paid Claude forecasts, recorded only, never an order")
+    p_cl.add_argument("action", choices=["status", "run", "report", "verify"])
+    p_cl.add_argument("--source-db", default=None, help="Experiment database to read, strictly read-only (defaults to configured DB)")
+    p_cl.add_argument("--shadow-db", default="data/ai_research/claude_shadow.db", help="Separate database for Claude's forecasts")
+    p_cl.add_argument("--ledger", default="data/ai_research/claude_ledger.db", help="Record of every paid call; the budget counts against it")
     p_bt = sub.add_parser("dual-paper-backtest", help="Replay recorded theses separately for PAPER_LARGE and PAPER_SMALL")
     p_bt.add_argument("--quote", choices=["EUR", "USD"], default="EUR")
     p_bt.add_argument("--hold-hours", type=int, default=72)
@@ -182,6 +227,8 @@ def main(argv: list[str] | None = None) -> int:
     setup_logging(config)
     if args.command == "ai-shadow":  # before Database(), which would open the experiment's database for writing
         return run_ai_shadow(config, args)
+    if args.command == "claude-shadow":
+        return run_claude_shadow(config, args)
     db = Database(config.resolve_path(config.storage.database_path))
     orch = TradingOrchestrator(config, db)
     adapter = AntigravityNativeBrowserAdapter(config, db)

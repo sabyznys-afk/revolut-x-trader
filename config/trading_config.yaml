@@ -117,6 +117,18 @@ dashboard:
   port: 8787
   auto_refresh_seconds: 15
 
+# OPTIONAL: CLAUDE OPUS 5.6 AS AN INDEPENDENT ANALYST (PAPER_CLAUDE_OPUS_V1, shadow only, paid API)
+# Needs: pip install anthropic, the environment variable ANTHROPIC_API_KEY, and a budget above 0.
+# Its forecasts are stored for scoring and never reach a paper account.
+claude:
+  max_budget_usd: 0.0         # Lifetime total for all calls in the ledger. 0 = no paid call is ever made
+  max_tokens_per_event: 80000 # Worst case is reserved before each call
+  max_output_tokens: 8000     # Includes thinking
+  effort: "medium"
+  max_events_per_pass: 3
+  max_event_age_hours: 6
+  committee: false            # Three more calls per event
+
 # PHASE 3: DUAL PAPER PORTFOLIO EXPERIMENT (PAPER_LARGE + PAPER_SMALL)
 # Both accounts run the exact same PAPER_NEWS_MACRO_V1 strategy on real-time Revolut X observations.
 # Zero real orders; independent ledgers, balances, risk limits, and reports in EUR.
