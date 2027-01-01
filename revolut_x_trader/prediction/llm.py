@@ -20,25 +20,27 @@ from revolut_x_trader.prediction.features import MARKET_FEATURES
 
 MODEL = "gemma4:12b"
 PROMPT_VERSION = "hybrid_v1"
-_INT = {"type": "integer"}
-_TXT = {"type": "string", "maxLength": 260}
+# Integers need explicit bounds: without them the constrained decoder kept appending zeros (p_up = 4500000000000000).
+_PCT = {"type": "integer", "minimum": 0, "maximum": 100}
+_TEN = {"type": "integer", "minimum": 0, "maximum": 10}
+_TXT = {"type": "string", "maxLength": 130}
 
 
 def _obj(**p: Any) -> dict[str, Any]:
     return {"type": "object", "properties": p, "required": list(p)}
 
 
-_FORECAST = {"p_up": _INT, "p_neutral": _INT, "p_down": _INT, "expected_return_pct": {"type": "number"}, "decision": {"type": "string", "enum": ["BUY", "NO_TRADE"]}}
+_FORECAST = {"p_up": _PCT, "p_neutral": _PCT, "p_down": _PCT, "expected_return_pct": {"type": "number", "minimum": -20, "maximum": 20}, "decision": {"type": "string", "enum": ["BUY", "NO_TRADE"]}}
 SCHEMAS: dict[str, dict[str, Any]] = {
     "extract": _obj(
         event_type={"type": "string", "enum": ["regulation", "etf_flow", "security_incident", "macro", "exchange", "corporate_treasury", "protocol", "geopolitics", "legal", "other"]},
-        scope={"type": "string", "enum": ["asset", "market"]}, confirmed=_INT, novelty=_INT, surprise=_INT, priced_in=_INT, materiality=_INT, direction=_INT,
-        horizon_hours={"type": "integer", "enum": [1, 4, 24, 72, 168]},
+        scope={"type": "string", "enum": ["asset", "market"]}, confirmed=_TEN, novelty=_TEN, surprise=_TEN, priced_in=_TEN, materiality=_TEN,
+        direction={"type": "integer", "minimum": -10, "maximum": 10}, horizon_hours={"type": "integer", "enum": [1, 4, 24, 72, 168]},
     ),
-    "single": _obj(mechanism=_TXT, counterargument=_TXT, **_FORECAST),
-    "bull": _obj(thesis=_TXT, mechanism=_TXT, evidence_strength=_INT, p_up=_INT),
-    "bear": _obj(objection=_TXT, alternative_explanation=_TXT, priced_in=_INT, p_down=_INT),
-    "chair": _obj(reason=_TXT, invalidation=_TXT, **_FORECAST),
+    "single": _obj(reason=_TXT, **_FORECAST),
+    "bull": _obj(thesis=_TXT, evidence_strength=_TEN, p_up=_PCT),
+    "bear": _obj(objection=_TXT, priced_in=_TEN, p_down=_PCT),
+    "chair": _obj(reason=_TXT, **_FORECAST),
 }  # fmt: skip
 EXTRACT_FEATURES: tuple[str, ...] = ("confirmed", "novelty", "surprise", "priced_in", "materiality", "direction")
 
@@ -79,30 +81,34 @@ _RULES = (
 )
 
 
+_JSON = "Answer as JSON on a single line; any text field is one sentence of at most 15 words."
+
+
 def prompt(role: str, e: EventSample, market: str, earlier: Optional[dict[str, Any]] = None) -> str:
-    facts, asset = _facts(e, market), e.asset
+    """Facts come first and word for word identical, so the server evaluates them once for all five roles."""
+    facts, asset = _facts(e, market) + "\n\n", e.asset
     if role == "extract":
-        return (
-            f"You classify news for a {asset} investor. Return JSON. Scores are 0-10: confirmed (rumour 0, official 10), novelty, surprise versus "
-            f"what investors expected, priced_in (10 = fully known already), materiality for {asset}. direction is -10 (very bad for {asset}) to +10.\n{facts}"
+        return facts + (
+            f"You classify this news for a {asset} investor. {_JSON} Scores are 0-10: confirmed (rumour 0, official 10), novelty, surprise versus "
+            f"what investors expected, priced_in (10 = fully known already), materiality for {asset}. direction is -10 (very bad for {asset}) to +10."
         )
     if role == "single":
-        return f"You are a sceptical investment analyst forecasting {asset} over the next 24 hours. {_RULES}\nReturn JSON with a one-sentence mechanism and counterargument.\n{facts}"
+        return facts + f"You are a sceptical investment analyst forecasting {asset} over the next 24 hours. {_RULES} {_JSON}"
     if role == "bull":
-        return f"You are the bull analyst. Build the strongest case, supported by these facts, that {asset} rises over 24 hours. {_RULES}\nevidence_strength is 0-10. Return JSON.\n{facts}"
+        return facts + f"You are the bull analyst. Build the strongest case, supported by these facts, that {asset} rises over 24 hours. {_RULES} evidence_strength is 0-10. {_JSON}"
     if role == "bear":
-        return f"You are the red team. Give the strongest reason {asset} will NOT rise over 24 hours, including that the news is already priced in. {_RULES}\npriced_in is 0-10. Return JSON.\n{facts}"
+        return facts + f"You are the red team. Give the strongest reason {asset} will NOT rise over 24 hours, including that the news is already priced in. {_RULES} priced_in is 0-10. {_JSON}"
     notes = json.dumps(earlier or {}, ensure_ascii=False)
-    return (
+    return facts + (
         f"You chair an investment committee deciding on {asset} over 24 hours. Judge the evidence, do not average opinions; rejecting is normal. {_RULES}\n"
-        f"Colleagues' notes: {notes}\nReturn JSON.\n{facts}"
+        f"Colleagues' notes: {notes}\n{_JSON}"
     )
 
 
 def ask(role: str, text: str, base_url: str = "http://127.0.0.1:11434", timeout: float = 180.0, model: str = MODEL) -> Optional[dict[str, Any]]:
     body = {
         "model": model, "prompt": text, "format": SCHEMAS[role], "stream": False, "think": False, "keep_alive": "10m",
-        "options": {"temperature": 0, "seed": 7, "num_ctx": 4096, "num_predict": 320},
+        "options": {"temperature": 0, "seed": 7, "num_ctx": 4096, "num_predict": 220},
     }  # fmt: skip
     try:
         r = httpx.post(f"{base_url}/api/generate", json=body, timeout=timeout)

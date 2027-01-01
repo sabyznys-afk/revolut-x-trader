@@ -253,8 +253,9 @@ def fold_rows(panel: Panel, quarters: list[str], horizon: int) -> list[Fold]:
     return quarterly_folds([panel.row(q) for q in quarters], [q[:7] for q in quarters[:-1]], horizon)
 
 
-def run(panel: Panel, sets: dict[str, Samples], horizons: list[int], out: Path, holdout: bool = False, log: Callable[[str], None] = print) -> None:
-    """Writes one JSON line per configuration, plus the daily returns needed for the deflated Sharpe ratio."""
+def run(panel: Panel, sets: dict[str, Samples], horizons: list[int], out: Path, holdout: bool = False, only: Optional[set[str]] = None, log: Callable[[str], None] = print) -> None:
+    """Writes one JSON line per configuration, plus the daily returns needed for the deflated Sharpe ratio.
+    ``only`` restricts the run to frozen configuration keys (the finalists on the holdout)."""
     if holdout and not (out.parent / "selection.json").exists():
         raise RuntimeError("The holdout stays closed until selection.json has been frozen.")
     quarters = VALID_Q + HOLD_Q[1:] if holdout else VALID_Q
@@ -269,28 +270,38 @@ def run(panel: Panel, sets: dict[str, Samples], horizons: list[int], out: Path, 
                 if not holdout:
                     gross = np.where(s.row + h <= end, gross, np.nan)  # no validation label may look into 2026
 
+                wanted = {tuple(k.split("/")[1:3]) for k in only if k.startswith(f"{s.name}/") and k.split("/")[3] == str(h)} if only is not None else None
+                if wanted is not None and not wanted:
+                    continue
+
                 def emit(model: str, inputs: str, o: Oof, sig: np.ndarray, **kw: Any) -> None:
+                    head = {"samples_from": s.name, "model": model, "inputs": inputs, "horizon_h": h, **kw}
+                    if only is not None and config_key(head) not in only:
+                        return
                     o2 = o if not holdout else Oof(o.p, o.prior, o.expected, np.where(s.row >= hold0, o.fold, -1))
                     sg = sig & (s.row >= start) & (s.row < end)
                     res = score(s, gross, h, o2, sg, start, end, folds)
                     tr, _ = simulate(s.row, s.asset, sg, BASE.net(gross), h, np.where(np.isfinite(o.expected), o.expected, -np.inf))
-                    rec = {"samples_from": s.name, "model": model, "inputs": inputs, "horizon_h": h, **kw, **res, "by": breakdown(panel, tr), "daily": [round(float(v), 7) for v in daily_returns(tr, start, end)]}
+                    rec = {**head, **res, "by": breakdown(panel, tr), "daily": [round(float(v), 7) for v in daily_returns(tr, start, end)]}
                     fh.write(json.dumps(rec) + "\n")
                     fh.flush()
 
                 plans = [(m, i) for i in ("market", "news", "both") for m in ("logistic", "forest", "lgbm")]
                 if s.titles:
                     plans.append(("text", "news"))
+                blends = {i for i in ("market", "news", "both") if wanted is None or ("average", i) in wanted}
+                if wanted is not None:
+                    plans = [x for x in plans if x in wanted or (x[1] in blends and x[0] != "text")]
                 done: dict[tuple[str, str], Oof] = {}
                 for m, i in plans:
                     done[m, i] = walk_forward(panel, s, gross, h, folds, FITTERS[m], s.pick(i))
-                for i in ("market", "news", "both"):
+                for i in sorted(blends):
                     done["average", i] = average([done[m, i] for m in ("logistic", "forest", "lgbm")])
                 for (m, i), o in done.items():
                     for c in COVERAGE:
                         emit(m, i, o, signals(o, c), coverage_target=c, threshold="fixed")
                     emit(m, i, o, signals(o, 0.1, adaptive=True), coverage_target=0.1, threshold="adaptive")
-                if s.name == "grid":
+                if s.name == "grid" and done:
                     flat = next(iter(done.values()))
                     null = Oof(flat.prior, flat.prior, np.zeros(len(s.row)), flat.fold)
                     z, r7 = s.x[:, MARKET_FEATURES.index("zscore_168h")], s.x[:, MARKET_FEATURES.index("ret_168h")]

@@ -62,3 +62,12 @@ can reject a bad model, but cannot prove a good one.
 
 ## Forward
 Shadow predictions are written before outcomes exist. Forward results outrank every backtest in this repository.
+
+## Deviations
+Recorded before the affected outcomes were looked at.
+1. Class mean returns are learned in units of each asset's 7-day volatility and rescaled to the current one, because
+   one pooled mean would fit neither BTC nor SOL. Decided before the first run.
+2. Stories actionable in the same hour for the same asset are merged into one sample, because they share one label.
+3. LLM study: 120 events per period instead of 200, and shorter free-text fields. The local model writes about 11
+   tokens per second, so the original size needed over four hours. Decided before any LLM output was joined to a price.
+4. `cryptobriefing.com` stopped answering after 1,000 posts and was dropped entirely.

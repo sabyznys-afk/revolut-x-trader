@@ -1,0 +1,261 @@
+{
+ "frozen_before_holdout": true,
+ "champion": "grid/average/both/24/fixed/0.05",
+ "configurations_tried": 960,
+ "eligible_count": 35,
+ "deflated_sharpe_probability": {
+  "all_trials": 0.0066,
+  "trials_with_horizon_24h_or_longer": 0.2424
+ },
+ "validation_sha256": "a7c78f8bed2d45aa49ba384c73c9223c7cc108f21ed4ce7d852dded1631eaac6",
+ "finalists": [
+  "grid/average/both/24/fixed/0.05",
+  "grid/average/market/24/fixed/0.05",
+  "grid/average/news/24/fixed/0.05",
+  "grid/logistic/both/24/fixed/0.05",
+  "grid/forest/both/24/fixed/0.05",
+  "grid/lgbm/both/24/fixed/0.05",
+  "grid/average/both/24/adaptive/0.1",
+  "events/average/both/24/fixed/0.05",
+  "events/text/news/24/fixed/0.05",
+  "confirmed/average/both/24/fixed/0.05",
+  "grid/average/market/4/fixed/0.05",
+  "events/lgbm/market/168/fixed/0.05",
+  "grid/forest/news/168/fixed/0.1",
+  "grid/momentum_7d/rule/24/rule/None",
+  "grid/momentum_7d/rule/168/rule/None",
+  "grid/mean_reversion/rule/24/rule/None"
+ ],
+ "also_on_holdout": [
+  "v1_replay/confirmed/24h",
+  "chronos_bolt_small/24h",
+  "buy_and_hold",
+  "no_trade"
+ ],
+ "validation": {
+  "grid/average/both/24/fixed/0.05": {
+   "trades": 661,
+   "mean_net_pct": 0.4637,
+   "ci90_pct": [
+    0.1258,
+    0.8258
+   ],
+   "stress_mean_net_pct": 0.3231,
+   "sharpe": 1.245,
+   "max_drawdown_pct": 13.387,
+   "quarters_positive": 0.636,
+   "log_loss": 0.94922,
+   "log_loss_prior": 0.95615
+  },
+  "grid/average/market/24/fixed/0.05": {
+   "trades": 635,
+   "mean_net_pct": 0.469,
+   "ci90_pct": [
+    0.0955,
+    0.8729
+   ],
+   "stress_mean_net_pct": 0.3284,
+   "sharpe": 1.075,
+   "max_drawdown_pct": 14.966,
+   "quarters_positive": 0.636,
+   "log_loss": 0.95022,
+   "log_loss_prior": 0.95615
+  },
+  "grid/average/news/24/fixed/0.05": {
+   "trades": 592,
+   "mean_net_pct": 0.2178,
+   "ci90_pct": [
+    -0.1632,
+    0.6172
+   ],
+   "stress_mean_net_pct": 0.0776,
+   "sharpe": 0.546,
+   "max_drawdown_pct": 13.449,
+   "quarters_positive": 0.636,
+   "log_loss": 0.95192,
+   "log_loss_prior": 0.95615
+  },
+  "grid/logistic/both/24/fixed/0.05": {
+   "trades": 613,
+   "mean_net_pct": 0.4396,
+   "ci90_pct": [
+    0.0725,
+    0.8216
+   ],
+   "stress_mean_net_pct": 0.2991,
+   "sharpe": 0.98,
+   "max_drawdown_pct": 18.296,
+   "quarters_positive": 0.727,
+   "log_loss": 0.95696,
+   "log_loss_prior": 0.95615
+  },
+  "grid/forest/both/24/fixed/0.05": {
+   "trades": 692,
+   "mean_net_pct": 0.4265,
+   "ci90_pct": [
+    0.0554,
+    0.8124
+   ],
+   "stress_mean_net_pct": 0.286,
+   "sharpe": 1.198,
+   "max_drawdown_pct": 23.576,
+   "quarters_positive": 0.909,
+   "log_loss": 0.94685,
+   "log_loss_prior": 0.95615
+  },
+  "grid/lgbm/both/24/fixed/0.05": {
+   "trades": 669,
+   "mean_net_pct": 0.4775,
+   "ci90_pct": [
+    0.1109,
+    0.8584
+   ],
+   "stress_mean_net_pct": 0.337,
+   "sharpe": 1.248,
+   "max_drawdown_pct": 13.886,
+   "quarters_positive": 0.545,
+   "log_loss": 0.96152,
+   "log_loss_prior": 0.95615
+  },
+  "grid/average/both/24/adaptive/0.1": {
+   "trades": 806,
+   "mean_net_pct": 0.2919,
+   "ci90_pct": [
+    0.0052,
+    0.6042
+   ],
+   "stress_mean_net_pct": 0.1516,
+   "sharpe": 0.873,
+   "max_drawdown_pct": 25.558,
+   "quarters_positive": 0.455,
+   "log_loss": 0.94922,
+   "log_loss_prior": 0.95615
+  },
+  "events/average/both/24/fixed/0.05": {
+   "trades": 590,
+   "mean_net_pct": 0.0445,
+   "ci90_pct": [
+    -0.2199,
+    0.3296
+   ],
+   "stress_mean_net_pct": -0.0955,
+   "sharpe": 0.136,
+   "max_drawdown_pct": 13.108,
+   "quarters_positive": 0.455,
+   "log_loss": 0.97496,
+   "log_loss_prior": 0.98097
+  },
+  "events/text/news/24/fixed/0.05": {
+   "trades": 986,
+   "mean_net_pct": -0.2866,
+   "ci90_pct": [
+    -0.524,
+    -0.0511
+   ],
+   "stress_mean_net_pct": -0.4261,
+   "sharpe": -1.278,
+   "max_drawdown_pct": 46.834,
+   "quarters_positive": 0.273,
+   "log_loss": 0.9947,
+   "log_loss_prior": 0.98097
+  },
+  "confirmed/average/both/24/fixed/0.05": {
+   "trades": 76,
+   "mean_net_pct": 0.1,
+   "ci90_pct": [
+    -0.7516,
+    0.993
+   ],
+   "stress_mean_net_pct": -0.0401,
+   "sharpe": 0.123,
+   "max_drawdown_pct": 4.728,
+   "quarters_positive": 0.545,
+   "log_loss": 0.98993,
+   "log_loss_prior": 0.98116
+  },
+  "grid/average/market/4/fixed/0.05": {
+   "trades": 847,
+   "mean_net_pct": 0.1683,
+   "ci90_pct": [
+    -0.0253,
+    0.391
+   ],
+   "stress_mean_net_pct": 0.0281,
+   "sharpe": 0.775,
+   "max_drawdown_pct": 17.937,
+   "quarters_positive": 0.727,
+   "log_loss": 1.04074,
+   "log_loss_prior": 1.08638
+  },
+  "events/lgbm/market/168/fixed/0.05": {
+   "trades": 168,
+   "mean_net_pct": 2.1833,
+   "ci90_pct": [
+    0.9238,
+    3.5118
+   ],
+   "stress_mean_net_pct": 2.0404,
+   "sharpe": 1.73,
+   "max_drawdown_pct": 12.032,
+   "quarters_positive": 0.909,
+   "log_loss": 0.90665,
+   "log_loss_prior": 0.83056
+  },
+  "grid/forest/news/168/fixed/0.1": {
+   "trades": 323,
+   "mean_net_pct": 1.5458,
+   "ci90_pct": [
+    0.369,
+    2.7947
+   ],
+   "stress_mean_net_pct": 1.4037,
+   "sharpe": 1.447,
+   "max_drawdown_pct": 26.92,
+   "quarters_positive": 0.545,
+   "log_loss": 0.81547,
+   "log_loss_prior": 0.81419
+  },
+  "grid/momentum_7d/rule/24/rule/None": {
+   "trades": 1988,
+   "mean_net_pct": -0.0435,
+   "ci90_pct": [
+    -0.233,
+    0.1368
+   ],
+   "stress_mean_net_pct": -0.1834,
+   "sharpe": -0.261,
+   "max_drawdown_pct": 43.496,
+   "quarters_positive": 0.364,
+   "log_loss": 0.95615,
+   "log_loss_prior": 0.95615
+  },
+  "grid/momentum_7d/rule/168/rule/None": {
+   "trades": 350,
+   "mean_net_pct": 0.7597,
+   "ci90_pct": [
+    -0.3805,
+    1.9116
+   ],
+   "stress_mean_net_pct": 0.6187,
+   "sharpe": 0.737,
+   "max_drawdown_pct": 29.657,
+   "quarters_positive": 0.455,
+   "log_loss": 0.81419,
+   "log_loss_prior": 0.81419
+  },
+  "grid/mean_reversion/rule/24/rule/None": {
+   "trades": 744,
+   "mean_net_pct": -0.1678,
+   "ci90_pct": [
+    -0.4332,
+    0.1163
+   ],
+   "stress_mean_net_pct": -0.3075,
+   "sharpe": -0.569,
+   "max_drawdown_pct": 33.03,
+   "quarters_positive": 0.364,
+   "log_loss": 0.95615,
+   "log_loss_prior": 0.95615
+  }
+ }
+}
