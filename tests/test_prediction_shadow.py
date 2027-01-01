@@ -131,7 +131,7 @@ def test_running_twice_in_one_hour_adds_nothing(world: World) -> None:
 
 def test_only_fresh_confirmed_events_with_real_timestamps_are_used(world: World) -> None:
     world.add_event("good", 1, '["BTC", "ETH"]')
-    world.add_event("old", 30)
+    world.add_event("old", 50)
     world.add_event("future", -5)
     world.add_event("rumour", 1, confirmed=0)
     world.add_event("guessed_time", 1, estimated=1)
@@ -191,13 +191,15 @@ def test_the_experiment_database_is_never_written(world: World) -> None:
         shadow.ShadowEngine(world.config, world.shadow_db.with_name("m.json"), world.source, world.source)
 
 
-def test_report_compares_with_v1_on_the_same_event_and_asset(world: World) -> None:
-    world.add_event("e", 1)
+def test_every_fresh_event_v1_judged_is_compared_even_when_v1_named_no_pair(world: World) -> None:
+    world.add_event("e", 40, "[]", confirmed=0)
     with sqlite3.connect(world.source) as c:
-        c.execute("INSERT INTO investment_theses(id, event_id, analysis_id, pair, committee_decision, status, net_expected_value_pct, payload_json, created_at) VALUES ('t','e','a','BTC-EUR','NO_TRADE','REJECTED',-0.1,'{}','2027-01-01')")
+        c.execute("INSERT INTO investment_theses(id, event_id, analysis_id, pair, committee_decision, status, net_expected_value_pct, payload_json, created_at) VALUES ('t','e','a',NULL,'NO_TRADE','REJECTED',-0.1,'{}','2027-01-01')")
     world.engine.predict(world.panel, [])
     world.engine.resolve(world.panel)
     rep = world.engine.report()
+    assert [x["asset"] for x in rep["same_events_as_v1"]] == ["BTC"]
+    assert json.loads(rows(world, "kind='event'")[0]["payload_json"])["coin_named"] is False
     assert rep["same_events_as_v1"][0]["v1_decision"] == "NO_TRADE"
     assert rep["same_events_as_v1"][0]["net_24h_pct"] is not None
     assert rep["evidence"] == "INSUFFICIENT" and rep["record_intact"] and not rep["edge_validated"]

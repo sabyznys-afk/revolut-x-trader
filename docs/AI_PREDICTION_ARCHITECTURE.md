@@ -37,7 +37,7 @@ experiment database (opened read-only)      public Binance bars, funding, FRED
 ## Roles
 | Role | Who does it | Influence today |
 |---|---|---|
-| Event intelligence | Deterministic filter: confirmed, not retracted, real timestamp, at most 6 hours old, covered asset | Decides which events get a forecast |
+| Event intelligence | Deterministic filter: confirmed, not retracted, real timestamp, within V1's 48-hour limit, covered coin. Fresh events V1 judged are always included, and marked | Decides which events get a forecast |
 | Extraction: novelty, surprise, priced in, materiality | Gemma 4 12B | None, recorded |
 | Macro and market structure | Features: VIX, yields, dollar, Nasdaq, BTC, funding, volume, volatility, trend | Forecast |
 | Bull, bear, chair | Gemma 4 12B | None, recorded |

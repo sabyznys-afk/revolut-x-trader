@@ -33,7 +33,6 @@ STRATEGY = "PAPER_AI_HYBRID_V1"
 EDGE_VALIDATED = False  # never flip this by hand: see docs/AI_PREDICTION_EVALUATION.md
 PRIMARY_HORIZON = 24
 LIVE_HOURS = 1000  # the longest feature window is 720 hours
-MAX_EVENT_AGE_HOURS = 6  # V1's entry window
 MIN_FORWARD_TRADES = 50
 MAX_QUOTE_AGE_SECONDS = 900
 
@@ -95,18 +94,23 @@ def fetch_live_panel(now: Optional[float] = None) -> tuple[Panel, list[str]]:
     return panel, missing
 
 
-def read_live_events(source_db: Path, now: float) -> tuple[list[dict[str, Any]], dict[str, int]]:
-    """Verified, fresh events from the running experiment. The connection cannot write."""
+def read_live_events(source_db: Path, now: float, max_age_hours: float) -> tuple[list[dict[str, Any]], dict[str, int]]:
+    """Verified, fresh events, plus every fresh event V1 has judged, so both strategies answer for the same ones.
+    An event V1 judged without naming a covered coin is forecast for BTC and marked. The connection cannot write."""
     skipped = {"unconfirmed": 0, "retracted": 0, "estimated_timestamp": 0, "stale_or_future": 0, "no_covered_asset": 0}
     con = sqlite3.connect(f"{source_db.resolve().as_uri()}?mode=ro", uri=True, timeout=15)
     con.row_factory = sqlite3.Row
     try:
         rows = con.execute("SELECT id, headline, published_at, occurred_at, detected_at, confirmed, retracted, timestamp_estimated, affected_assets_json, highest_tier, source_reliability, independent_origins_json FROM news_events").fetchall()
+        try:
+            judged = {t[0] for t in con.execute("SELECT DISTINCT event_id FROM investment_theses")}
+        except sqlite3.OperationalError:
+            judged = set()
     finally:
         con.close()
     out = []
     for r in rows:
-        if not r["confirmed"]:
+        if not r["confirmed"] and r["id"] not in judged:
             skipped["unconfirmed"] += 1
         elif r["retracted"]:
             skipped["retracted"] += 1
@@ -120,12 +124,12 @@ def read_live_events(source_db: Path, now: float) -> tuple[list[dict[str, Any]],
                 continue
             age = now - (ts if ts.tzinfo else ts.replace(tzinfo=timezone.utc)).timestamp()
             assets = [a for a in json.loads(r["affected_assets_json"]) if a in ASSETS]
-            if not 0 <= age <= MAX_EVENT_AGE_HOURS * HOUR:
+            if not 0 <= age <= max_age_hours * HOUR:
                 skipped["stale_or_future"] += 1
-            elif not assets:
+            elif not assets and r["id"] not in judged:
                 skipped["no_covered_asset"] += 1
             else:
-                out += [{**dict(r), "asset": a, "age_h": round(age / HOUR, 2)} for a in assets]
+                out += [{**dict(r), "asset": a, "age_h": round(age / HOUR, 2), "coin_named": bool(assets)} for a in assets or ["BTC"]]
     return out, skipped
 
 
@@ -261,7 +265,7 @@ class ShadowEngine:
         if not 0 < row < panel.n:
             raise ValueError("The price panel does not reach the current hour.")
         quotes = read_revolut_quotes(self.source_db, now)
-        events, skipped = read_live_events(self.source_db, now)
+        events, skipped = read_live_events(self.source_db, now, self.config.news.max_event_age_hours)
         reg = {1: "bull", 0: "sideways", -1: "bear"}[int(regime(panel)[row])]
         written, stale = 0, []
         feats: dict[str, np.ndarray] = {}
@@ -302,7 +306,7 @@ class ShadowEngine:
             for h, f in forecasts[a].items():
                 written += self._append("event", e["id"], a, h, entry_hour, "BUY" if f["score_clears_threshold"] else "NO_TRADE", "NO_TRADE", {
                     "strategy": STRATEGY, "model": self.model_hash, "pair": f"{a}-EUR", "headline": e["headline"], "published_at": e["published_at"],
-                    "first_observed_at": e["detected_at"], "event_age_h": e["age_h"], "regime": reg, **f, "llm_opinion_not_used": view,
+                    "first_observed_at": e["detected_at"], "event_age_h": e["age_h"], "confirmed": bool(e["confirmed"]), "coin_named": e["coin_named"], "regime": reg, **f, "llm_opinion_not_used": view,
                 })  # fmt: skip
         self.db.commit()
         return {"written": written, "events_considered": len(events), "events_skipped": skipped, "assets_without_fresh_bars": stale, "missing_inputs": missing}
@@ -335,7 +339,7 @@ class ShadowEngine:
             prev = r["hash"]
         return True
 
-    def _v1_decisions(self) -> dict[tuple[str, str], dict[str, Any]]:
+    def _v1_decisions(self) -> dict[str, dict[str, Any]]:
         con = sqlite3.connect(f"{self.source_db.resolve().as_uri()}?mode=ro", uri=True, timeout=15)
         try:
             rows = con.execute("SELECT event_id, pair, committee_decision, status, net_expected_value_pct, created_at FROM investment_theses ORDER BY created_at").fetchall()
@@ -343,7 +347,7 @@ class ShadowEngine:
             rows = []
         finally:
             con.close()
-        return {(r[0], str(r[1]).split("-")[0]): {"pair": r[1], "decision": r[2], "status": r[3], "net_ev_pct": r[4], "created_at": r[5]} for r in rows}
+        return {r[0]: {"pair": r[1], "decision": r[2], "status": r[3], "net_ev_pct": r[4], "created_at": r[5]} for r in rows}
 
     def report(self) -> dict[str, Any]:
         rows = self.db.execute("SELECT p.*, o.gross, o.net FROM predictions p LEFT JOIN outcomes o ON o.prediction_id = p.id ORDER BY p.rowid").fetchall()
@@ -367,10 +371,11 @@ class ShadowEngine:
         same = []
         for r in rows:
             if r["kind"] == "event" and r["horizon_h"] == PRIMARY_HORIZON:
-                v = v1.get((r["event_id"], r["asset"]))
+                v = v1.get(r["event_id"])
                 same.append({
                     "event_id": r["event_id"], "asset": r["asset"], "made_at": r["made_at"], "hybrid_signal": r["raw_signal"],
-                    "v1_decision": v["decision"] if v else "NOT_ANALYSED", "v1_net_ev_pct": v["net_ev_pct"] if v else None,
+                    "v1_decision": v["decision"] if v else "NOT_ANALYSED", "v1_pair": v["pair"] if v else None, "v1_at": v["created_at"] if v else None,
+                    "v1_net_ev_pct": v["net_ev_pct"] if v else None,
                     "net_24h_pct": round(r["net"] * 100, 3) if r["net"] is not None else None,
                 })  # fmt: skip
         n = by_h.get(f"{PRIMARY_HORIZON}h", {}).get("raw_buys", 0)

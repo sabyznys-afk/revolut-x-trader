@@ -125,12 +125,12 @@ _The run over 240 events is still in progress. Its scoring code is committed; re
 ## PAPER_AI_HYBRID_V1 against PAPER_NEWS_MACRO_V1
 | | V1 | Hybrid, shadow |
 |---|---|---|
-| Starting point | A news event | Every hour, plus every event V1 could use |
+| Starting point | A news event | Every hour, plus every event V1 judged and every other verified event of the last 48 hours |
 | Probabilities | The LLM's own estimate | Fitted, checked against outcomes |
 | Coin for a general story | One coin | Every covered coin named |
 | LLM | Decides, within risk checks | Recorded, no vote |
 | 2026 evidence | 6 trades, -1.95% | No validated edge |
-| Live decisions compared on the same events | 8, all `NO_TRADE` | None yet; `ai-shadow report` shows them side by side |
+| Live decisions compared on the same events | 8 so far: 6 `NO_TRADE`, 2 `HOLD` | Recorded for the same events; outcomes pending |
 
 Neither has shown an edge. The hybrid's advantage is that its forecasts can be scored.
 
