@@ -59,5 +59,5 @@ def test_model_fits_are_reproducible(model: str) -> None:
     y = np.clip(np.digitize(x[:, 0] + rng.normal(size=600), [-0.5, 0.5]), 0, 2)
     fit = ex.FITTERS[model]
     a, b = (fit(x[:400], y[:400], [])(x[400:], []) for _ in range(2))
-    assert np.array_equal(a, b)
+    assert np.allclose(a, b, rtol=0, atol=1e-12)  # threads may add the same trees in a different order
     assert np.allclose(a.sum(axis=1), 1)
