@@ -73,3 +73,21 @@ All of these, on forward forecasts only: at least 200 resolved events over at le
 better than both the class frequencies and the quantitative model with an interval above zero; mean net return per BUY
 after market costs *and* API cost with an interval above zero; still positive without the three best trades. Until then
 its decision is stored as NO_TRADE and its view as a hypothesis.
+
+## Deviations
+
+Recorded on 2027-01-01, before any provider's answer had been scored.
+
+1. **Claude runs through Claude Code instead of the API.** No API key is available. The project owner decided to run
+   arm A through the Claude desktop app they already use; arms B and F wait. The model id (`claude-opus-5-6`), effort
+   (`medium`), instructions, packet text, answer format and validator are the ones fixed above. Differences:
+   - Each event goes to its own new agent, whose only tool returns the answer. No agent sees another event or this
+     study's conversation.
+   - The app adds its own text: general rules, the working folder's name, today's date and an index of the owner's
+     project notes. Two invented events were used to check what is visible. An index line with the result of the earlier
+     study was removed before the run.
+   - The app may ask the model again if an answer does not fit the format. The API provider would not.
+   - Use counts against a subscription, so there is no bill per forecast. Cost is estimated from token counts at list
+     prices. Because of this and the added text, results may differ from the API's.
+2. **Technical failures are asked again.** The fixed rule covers unusable *answers*. Gemma's local server ran out of memory
+   and returned no answer for three events. Events with no answer are asked again; answers, usable or not, are not.
