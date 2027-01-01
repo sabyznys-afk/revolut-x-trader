@@ -13,6 +13,7 @@ from revolut_x_trader.config import AppConfig
 from revolut_x_trader.market.indicators import atr as calc_atr
 from revolut_x_trader.models import Candle, NewsEvent, NewsItem, utc_now_iso
 from revolut_x_trader.news.sources import NEWS_SOURCES
+from revolut_x_trader.research.universe import PROFILES
 from revolut_x_trader.storage.db import Database
 
 logger = logging.getLogger("revolut_x_trader.news.analyzer")
@@ -34,6 +35,8 @@ _ASSET_KEYWORDS: dict[str, list[str]] = {
     "SOL": ["solana", "sol", "sol etf"],
     "XRP": ["xrp", "ripple", "rlusd"],
 }
+for _asset, (_names, _) in PROFILES.items():
+    _ASSET_KEYWORDS.setdefault(_asset, list(_names))
 
 _BULLISH_TERMS = {
     "approval", "approved", "inflow", "inflows", "rally", "surge", "adoption", "rate cut",

@@ -108,6 +108,10 @@ class XConfig(BaseModel):
 
 
 class ResearchConfig(BaseModel):
+    universe_quote: str = "EUR"
+    candidate_assets: list[str] = Field(
+        default_factory=lambda: ["BTC", "ETH", "SOL", "XRP", "ADA", "DOGE", "LINK", "AVAX", "DOT", "LTC", "BCH"]
+    )
     x: XConfig = Field(default_factory=XConfig)
     interval_seconds: int = 300
     disabled_sources: list[str] = Field(default_factory=list)

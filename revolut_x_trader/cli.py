@@ -15,6 +15,7 @@ from revolut_x_trader.market.data_feed import MarketDataFeed
 from revolut_x_trader.research.expectations import ExpectationStore
 from revolut_x_trader.research.market_data import current_observations, import_observations
 from revolut_x_trader.research.social_x import XConnector
+from revolut_x_trader.research.universe import Universe
 from revolut_x_trader.research.service import ResearchService, research_status, source_health
 from revolut_x_trader.risk.guardrails import RiskManager
 from revolut_x_trader.storage.db import Database
@@ -90,6 +91,10 @@ def main(argv: list[str] | None = None) -> int:
     p_obs = sub.add_parser("observations-import", help="Record sourced gold/flow/derivatives figures from a JSON list")
     p_obs.add_argument("file")
     sub.add_parser("observations-list", help="Show sourced market observations, freshness and what is missing")
+    sub.add_parser("market-universe", help="Candidate assets, their state, drivers and last Revolut X evidence")
+    sub.add_parser("universe-verify", help="Queue a read-only browser scan of assets lacking a recent observation")
+    for name, text in (("universe-approve", "Approve a verified pair for paper trading"), ("universe-disable", "Remove a pair from the universe")):
+        sub.add_parser(name, help=text).add_argument("pair")
     sub.add_parser("x-status", help="Optional X connector state, usage and estimated cost")
     p_export = sub.add_parser("export-dashboard-pages", help="Export sanitized read-only dashboard snapshot to docs/ for GitHub Pages")
     p_export.add_argument("--out-dir", default=None)
@@ -302,6 +307,29 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "observations-list":
         print(json.dumps(current_observations(db), indent=2))
+        return 0
+
+    if args.command == "market-universe":
+        print(json.dumps(Universe(config, db).report(), indent=2))
+        return 0
+
+    if args.command == "universe-verify":
+        pending = Universe(config, db).pending_verification()
+        if not pending:
+            print(json.dumps({"queued": None, "reason": "Every pair has a recent observation."}, indent=2))
+            return 0
+        job = adapter.queue_multi_pair_scan(pending)
+        print(json.dumps({"queued": job.id, "pairs": pending, "next": "The Antigravity worker must run this job."}, indent=2))
+        return 0
+
+    if args.command in ("universe-approve", "universe-disable"):
+        universe = Universe(config, db)
+        try:
+            row = universe.approve(args.pair) if args.command == "universe-approve" else universe.disable(args.pair)
+        except ValueError as exc:
+            print(json.dumps({"error": str(exc)}, indent=2))
+            return 1
+        print(json.dumps(row, indent=2))
         return 0
 
     if args.command == "x-status":

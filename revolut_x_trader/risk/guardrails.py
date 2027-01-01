@@ -3,6 +3,7 @@ from typing import Optional
 
 from revolut_x_trader.config import AppConfig
 from revolut_x_trader.models import MarketSnapshot, PortfolioState, RiskDecision, TradeProposal
+from revolut_x_trader.research.universe import Universe
 from revolut_x_trader.storage.db import Database
 
 
@@ -135,7 +136,8 @@ class RiskManager:
 
         # 7. Pair whitelist
         checked.append("allowed_pair")
-        if proposal.pair.upper() not in self.config.allowed_pairs:
+        approved = {*self.config.allowed_pairs, *Universe(self.config, self.db).active_pairs()}
+        if proposal.pair.upper() not in approved:
             reasons.append(f"Pair {proposal.pair} is not in allowed_pairs whitelist.")
 
         # 8. Snapshot existence, exact pair match, and freshness

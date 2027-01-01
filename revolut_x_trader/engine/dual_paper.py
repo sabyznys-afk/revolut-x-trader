@@ -47,6 +47,7 @@ from revolut_x_trader.news.analyzer import NewsAnalyzer
 from revolut_x_trader.news.collector import NewsCollector
 from revolut_x_trader.risk.guardrails import RiskManager
 from revolut_x_trader.research.cross_asset import refresh_cross_asset
+from revolut_x_trader.research.universe import Universe
 from revolut_x_trader.research.service import content_hash, enabled_sources
 from revolut_x_trader.storage.db import Database
 
@@ -1044,7 +1045,7 @@ class DualPaperEngine:
         pairs: Optional[list[str]] = None,
     ) -> dict[str, Any]:
         """News -> verification -> committee. Slow (local LLM), so it runs BEFORE the price scan."""
-        target_pairs = [p.upper() for p in (pairs or self.config.dual_paper.pairs)]
+        target_pairs = [p.upper() for p in (pairs or Universe(self.config, self.db).active_pairs())]
         candles_by_pair: dict[str, list] = {}
         technicals: dict[str, TechnicalAnalysis] = {}
         snapshots: dict[str, Optional[MarketSnapshot]] = {}
@@ -1126,7 +1127,11 @@ class DualPaperEngine:
         ]
 
     def latest_scan_job_id(self) -> Optional[str]:
-        jobs = [j for j in self.db.list_browser_jobs(50, statuses=("VALIDATED",)) if j.job_type == "multi_pair_scan"]
+        needed = set(Universe(self.config, self.db).active_pairs())
+        jobs = [
+            j for j in self.db.list_browser_jobs(50, statuses=("VALIDATED",))
+            if j.job_type == "multi_pair_scan" and needed <= set(j.payload.get("pairs", []))
+        ]
         return max(jobs, key=lambda j: j.created_at).id if jobs else None
 
     def execute_cycle(self, intel: dict[str, Any], scan_job_id: Optional[str] = None) -> dict[str, Any]:

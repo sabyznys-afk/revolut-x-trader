@@ -20,6 +20,7 @@ from revolut_x_trader.news.evidence import EvidenceFetcher
 from revolut_x_trader.research.cross_asset import refresh_cross_asset
 from revolut_x_trader.news.sources import NEWS_SOURCES, NewsFeedSource
 from revolut_x_trader.research.social_x import XConnector
+from revolut_x_trader.research.universe import Universe
 from revolut_x_trader.storage.db import Database
 
 logger = logging.getLogger("revolut_x_trader.research")
@@ -80,7 +81,7 @@ class ResearchService:
         summary["x_new_posts"] = social.get("new_posts", 0)
         indicators = stage("macro", self.macro.get)
         summary["macro_indicators"] = len((indicators or {}).get("indicators", {}))
-        cross = stage("markets", lambda: refresh_cross_asset(self.config, self.db, self.config.dual_paper.pairs)) or {}
+        cross = stage("markets", lambda: refresh_cross_asset(self.config, self.db, Universe(self.config, self.db).active_pairs())) or {}
         summary["btc_regime"] = cross.get("btc_regime", {}).get("state", "UNAVAILABLE")
         summary["finished_at"] = utc_now_iso()
         self.db.set_state("research_last_collect", summary["finished_at"])

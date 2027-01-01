@@ -42,6 +42,7 @@ from revolut_x_trader.news.evidence import EvidenceFetcher
 from revolut_x_trader.research.cross_asset import load_cross_asset, prompt_lines
 from revolut_x_trader.research.expectations import ExpectationStore, surprise_text
 from revolut_x_trader.research.market_data import current_observations
+from revolut_x_trader.research.universe import Universe, drivers_for
 from revolut_x_trader.storage.db import Database
 
 logger = logging.getLogger("revolut_x_trader.engine.macro_ai")
@@ -63,7 +64,7 @@ def _obj(properties: dict[str, Any]) -> dict[str, Any]:
     return {"type": "object", "properties": properties, "required": list(properties)}
 
 
-def _committee_schema() -> dict[str, Any]:
+def _committee_schema(assets: list[str]) -> dict[str, Any]:
     """Constrains the local model's output shape. Without it gemma4 routinely returned one of the
     six role reviews, so nothing could ever pass. Content is still validated after parsing."""
     text = {"type": "string"}
@@ -80,10 +81,10 @@ def _committee_schema() -> dict[str, Any]:
         "macro_environment": text,
         "surprise_assessment": text, "first_order_impact": text, "second_order_impact": text,
         "transmission_channels": strings, "already_priced_in": {"type": "boolean"}, "market_reaction_note": text,
-        "asset_impacts": _obj({a: impact for a in ("BTC", "ETH", "SOL", "XRP")}),
+        "asset_impacts": _obj({a: impact for a in assets}),
         "committee_reviews": _obj({r: review for r in COMMITTEE_ROLES}),
         "cited_sources": strings,
-        "selected_asset": {"type": "string", "enum": ["BTC", "ETH", "SOL", "XRP", "null"]},
+        "selected_asset": {"type": "string", "enum": [*assets, "null"]},
         "committee_decision": {"type": "string", "enum": ["STRONG_BUY", "BUY", "HOLD", "REDUCE", "EXIT", "NO_TRADE"]},
         "expected_horizon_hours": number, "main_catalyst": text, "thesis_summary": text, "key_risks": strings,
         "counter_thesis": text, "invalidation_conditions": strings, "ai_confidence": number,
@@ -115,38 +116,6 @@ def _keyed_rows(value: Any, key_name: str) -> list[dict[str, Any]]:
         return [{**row, key_name: key} for key, row in value.items() if isinstance(row, dict)]
     return [row for row in value if isinstance(row, dict)] if isinstance(value, list) else []
 
-ASSET_ANALYTICAL_DIMENSIONS: dict[str, list[str]] = {
-    "BTC": [
-        "global liquidity",
-        "Federal Reserve policy",
-        "USD strength",
-        "institutional demand",
-        "Bitcoin ETF flows",
-        "risk appetite",
-        "sovereign & regulatory developments",
-    ],
-    "ETH": [
-        "Ethereum ecosystem developments",
-        "institutional & ETF flows",
-        "DeFi & staking developments",
-        "regulatory clarity",
-        "network usage & upgrades",
-    ],
-    "SOL": [
-        "Solana ecosystem growth",
-        "institutional adoption",
-        "network reliability",
-        "DeFi & trading activity",
-        "regulatory developments",
-    ],
-    "XRP": [
-        "Ripple regulatory developments",
-        "payment infrastructure",
-        "institutional adoption",
-        "legal decisions",
-        "financial partnerships",
-    ],
-}
 
 
 def compute_net_expected_value_pct(
@@ -285,6 +254,11 @@ class MacroEventEngine:
         self.evidence_fetcher = evidence_fetcher
         self.macro_context = macro_context
         self.expectations = ExpectationStore(db)
+        self.universe = Universe(config, db)
+
+    def assets(self) -> list[str]:
+        """The approved universe: what the committee must compare."""
+        return self.universe.active_assets()
 
     def triage_materiality(self, event: NewsEvent) -> tuple[bool, str]:
         """Use lightweight model (`qwen2.5:1.5b`) when available to skip trivial noise."""
@@ -308,7 +282,7 @@ class MacroEventEngine:
             return event.expected_impact in ("MEDIUM", "HIGH"), "Triage model unavailable; passing confirmed material event."
 
         prompt = (
-            "Classify if this verified news event could materially affect BTC, ETH, SOL, or XRP prices over 1-7 days.\n"
+            f"Classify if this verified news event could materially affect {', '.join(self.assets())} prices over 1-7 days.\n"
             "Respond strictly in JSON: {\"material\": true|false, \"reason\": \"max 18 words\"}.\n"
             f"Headline: {event.headline}\nSummary: {event.what_happened[:400]}\nSources: {', '.join(event.independent_origins)}"
         )
@@ -327,7 +301,8 @@ class MacroEventEngine:
     ) -> str:
         # Provide RAW verified evidence + secondary market context ONLY (NO keyword sentiment scores!)
         market_ctx: dict[str, Any] = {}
-        for asset in ("BTC", "ETH", "SOL", "XRP"):
+        assets = self.assets()
+        for asset in assets:
             pair = f"{asset}-EUR"
             snap = snapshots.get(pair) or snapshots.get(f"{asset}-USD")
             ta = technicals.get(pair) or technicals.get(f"{asset}-USD")
@@ -338,7 +313,7 @@ class MacroEventEngine:
                 "spread_pct": snap.spread_pct if snap else None,
                 "atr_pct": ta.atr_pct if ta else None,
                 "volatility_pct": ta.volatility_pct if ta else None,
-                "analytical_dimensions": ASSET_ANALYTICAL_DIMENSIONS[asset],
+                "analytical_dimensions": drivers_for(asset),
             }
 
         excerpts = self.evidence_fetcher.fetch(event) if self.evidence_fetcher else []
@@ -357,7 +332,7 @@ class MacroEventEngine:
 
         # What the model is shown, kept for audit: one row per distinct version of the evidence.
         observations = current_observations(self.db)
-        wanted = {a.upper() for a in (event.affected_assets or ["BTC", "ETH", "SOL", "XRP"])}
+        wanted = {a.upper() for a in (event.affected_assets or assets)}
         chatter = [
             p for p in self.db.list_social_posts(200)
             if any(re.search(rf"(?<![A-Za-z]){a}(?![A-Za-z])", p["text"], re.IGNORECASE) for a in wanted)
@@ -385,6 +360,10 @@ class MacroEventEngine:
         digest = hashlib.sha256(json.dumps(dossier, sort_keys=True, default=str).encode("utf-8")).hexdigest()
         self.db.save_dossier(event.id, event.revision, dossier, digest)
 
+        impact_template = ",\n".join(
+            f'    {{"asset": "{a}", "direction": "BULLISH|BEARISH|NEUTRAL|MIXED", "impact_score": 0.0, "transmission_note": "...", "confidence": 0.0}}'
+            for a in assets
+        )
         return f"""You are an independent institutional macro hedge-fund analyst & crypto event-driven investment committee.
 Analyze ONLY the verified evidence below. DO NOT invent economic consensus forecasts, figures, or source confirmations.
 Consensus figures exist ONLY if listed under RECORDED MARKET EXPECTATIONS below. If none are listed, never say a result beat, missed or surprised expectations.
@@ -407,13 +386,10 @@ Respond strictly as ONE JSON object with these exact keys:
   "already_priced_in": false,
   "market_reaction_note": "what observed market context shows",
   "asset_impacts": [
-    {{"asset": "BTC", "direction": "BULLISH|BEARISH|NEUTRAL|MIXED", "impact_score": 0.0, "transmission_note": "...", "confidence": 0.0}},
-    {{"asset": "ETH", "direction": "BULLISH|BEARISH|NEUTRAL|MIXED", "impact_score": 0.0, "transmission_note": "...", "confidence": 0.0}},
-    {{"asset": "SOL", "direction": "BULLISH|BEARISH|NEUTRAL|MIXED", "impact_score": 0.0, "transmission_note": "...", "confidence": 0.0}},
-    {{"asset": "XRP", "direction": "BULLISH|BEARISH|NEUTRAL|MIXED", "impact_score": 0.0, "transmission_note": "...", "confidence": 0.0}}
+{impact_template}
   ],
   "cited_sources": ["exact source names from the evidence"],
-  "selected_asset": "BTC|ETH|SOL|XRP|null",
+  "selected_asset": "{"|".join(assets)}|null",
   "committee_decision": "STRONG_BUY|BUY|HOLD|REDUCE|EXIT|NO_TRADE",
   "expected_horizon_hours": 24,
   "main_catalyst": "...",
@@ -479,8 +455,8 @@ SECONDARY MARKET CONTEXT (timing/liquidity/risk only — NOT primary signal):
 
 Method: state what the market expected, how surprising this is, direct then second-order effects,
 whether price already reflects it, the strongest case AGAINST, and what would invalidate the thesis.
-Give one asset_impacts entry for EACH of BTC, ETH, SOL, XRP and all six committee_reviews.
-Select an asset only if you can say why it beats the other three; otherwise selected_asset="null" and NO_TRADE.
+Give one asset_impacts entry for EACH of {", ".join(assets)} and all six committee_reviews.
+Select an asset only if you can say why it beats every other one; otherwise selected_asset="null" and NO_TRADE.
 cited_sources must copy names exactly from "Corroborating sources" above; do not list indicators or market context there.
 """
 
@@ -548,7 +524,7 @@ cited_sources must copy names exactly from "Corroborating sources" above; do not
             raw_ai = cached["response"]
         elif self.config.ai.enabled and self.ollama.is_available() and self.ollama.has_model(model):
             self.db.set_state("ollama_status", "AVAILABLE")
-            raw_ai = self.ollama.generate_json(model, prompt, schema=_committee_schema())
+            raw_ai = self.ollama.generate_json(model, prompt, schema=_committee_schema(self.assets()))
             if isinstance(raw_ai, dict):
                 self.db.increment_state_int("ai_calls_local", 1)
                 self.db.set_ai_cache(cache_key, model, raw_ai)
@@ -578,10 +554,11 @@ cited_sources must copy names exactly from "Corroborating sources" above; do not
         if cited_bad:
             analysis_errors.append(f"Rejected unsupported/fabricated source citation(s): {cited_bad}")
 
+        universe_assets = self.assets()
         asset_impacts: list[AssetImpactAssessment] = []
         for ai_item in _keyed_rows(raw_ai.get("asset_impacts"), "asset"):
             asset_sym = str(ai_item.get("asset", "")).upper()
-            if asset_sym not in ASSET_ANALYTICAL_DIMENSIONS or any(a.asset == asset_sym for a in asset_impacts):
+            if asset_sym not in universe_assets or any(a.asset == asset_sym for a in asset_impacts):
                 continue
             direction = str(ai_item.get("direction", "NEUTRAL")).upper()
             asset_impacts.append(
@@ -589,7 +566,7 @@ cited_sources must copy names exactly from "Corroborating sources" above; do not
                     asset=asset_sym,  # type: ignore[arg-type]
                     direction=direction if direction in ("BULLISH", "BEARISH", "NEUTRAL", "MIXED") else "NEUTRAL",  # type: ignore[arg-type]
                     impact_score=max(-1.0, min(1.0, _num(ai_item.get("impact_score")))),
-                    relevance_dimensions=ASSET_ANALYTICAL_DIMENSIONS[asset_sym],
+                    relevance_dimensions=drivers_for(asset_sym),
                     transmission_note=str(ai_item.get("transmission_note", ""))[:300],
                     confidence=max(0.0, min(1.0, _num(ai_item.get("confidence"), 0.5))),
                 )
@@ -667,7 +644,7 @@ cited_sources must copy names exactly from "Corroborating sources" above; do not
         decision: CommitteeDecision = committee_raw if committee_raw in valid_decisions else "NO_TRADE"  # type: ignore[assignment]
 
         selected_asset_raw = str(raw_ai.get("selected_asset") or "").upper()
-        selected_asset = selected_asset_raw if selected_asset_raw in ASSET_ANALYTICAL_DIMENSIONS else None
+        selected_asset = selected_asset_raw if selected_asset_raw in universe_assets else None
         ai_conf = max(0.0, min(1.0, _num(raw_ai.get("ai_confidence"))))
         horizon_h = max(1, min(mcfg.max_event_horizon_hours, int(_num(raw_ai.get("expected_horizon_hours"), 24)) or 24))
 
@@ -702,8 +679,8 @@ cited_sources must copy names exactly from "Corroborating sources" above; do not
                 chosen = next((a for a in asset_impacts if a.asset == selected_asset), None)
                 if chosen is None or chosen.direction != "BULLISH":
                     gate_errors.append(f"Selected asset {selected_asset} has no BULLISH impact assessment.")
-            if len(asset_impacts) < len(ASSET_ANALYTICAL_DIMENSIONS):
-                gate_errors.append("All four assets must be compared before selecting one.")
+            if len(asset_impacts) < len(universe_assets):
+                gate_errors.append("Every approved asset must be compared before selecting one.")
             if len(reviews) < len(COMMITTEE_ROLES):
                 gate_errors.append(f"Committee incomplete: {len(reviews)}/{len(COMMITTEE_ROLES)} role reviews.")
             if any(r.role in ("risk_analyst", "investment_committee") and r.stance == "REJECT" for r in reviews):

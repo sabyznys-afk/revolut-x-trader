@@ -157,6 +157,11 @@ CREATE TABLE IF NOT EXISTS market_observations (
     PRIMARY KEY (metric, asset, observed_at, source)
 );
 
+CREATE TABLE IF NOT EXISTS asset_universe (
+    pair TEXT PRIMARY KEY,
+    payload_json TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS market_expectations (
     release_id TEXT PRIMARY KEY,
     published_at TEXT NOT NULL,
@@ -1224,6 +1229,18 @@ class Database:
         with self.connect() as conn:
             rows = conn.execute("SELECT payload_json FROM market_observations ORDER BY observed_at DESC LIMIT ?", (limit,)).fetchall()
         return [MarketObservation.model_validate_json(r["payload_json"]) for r in rows]
+
+    # --- asset universe ------------------------------------------------------
+    def save_universe_entry(self, row: dict[str, Any]) -> None:
+        with self.connect() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO asset_universe(pair, payload_json) VALUES (?, ?)", (row["pair"], json.dumps(row))
+            )
+
+    def list_universe(self) -> list[dict[str, Any]]:
+        with self.connect() as conn:
+            rows = conn.execute("SELECT payload_json FROM asset_universe ORDER BY pair").fetchall()
+        return [json.loads(r["payload_json"]) for r in rows]
 
     # --- recorded market expectations ---------------------------------------
     def save_expectation(self, obs: MarketExpectationObservation) -> None:

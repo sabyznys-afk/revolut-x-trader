@@ -31,6 +31,7 @@ from revolut_x_trader.models import (
     new_id,
     utc_now_iso,
 )
+from revolut_x_trader.research.universe import Universe
 from revolut_x_trader.storage.db import Database
 
 
@@ -365,9 +366,13 @@ class BrowserJobQueue:
                 any_auth = any_auth or bool(raw_snap.get("authenticated"))
                 snap, why = self._accept_snapshot(raw_snap, job, local_drift)
                 if snap is None:
+                    if job and (raw_snap.get("pair_matched") is False or raw_snap.get("pair_available") is False):
+                        Universe(self.config, self.db).record_unavailable(pair, job.id, why)
                     summary["rejected"][pair] = why
                     continue
                 self.db.save_market_snapshot(snap)
+                if job:
+                    Universe(self.config, self.db).record_observation(snap.pair, job.id)
                 summary["ingested"].append(snap.pair)
                 self.db.set_state("browser_last_url", snap.raw_url)
             self.db.set_state("ui_drift_detected", "true" if any_drift else "false")

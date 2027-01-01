@@ -637,7 +637,7 @@ class ScenarioForecast(BaseModel):
 
 
 class AssetImpactAssessment(BaseModel):
-    asset: Literal["BTC", "ETH", "SOL", "XRP"]
+    asset: str  # any asset of the approved universe
     direction: Literal["BULLISH", "BEARISH", "NEUTRAL", "MIXED"]
     impact_score: float = 0.0  # -1.0 .. +1.0
     relevance_dimensions: list[str] = Field(default_factory=list)
@@ -735,7 +735,7 @@ class InvestmentThesis(BaseModel):
     event_id: str
     analysis_id: str
     correlated_event_cluster: str
-    selected_asset: Optional[Literal["BTC", "ETH", "SOL", "XRP"]] = None
+    selected_asset: Optional[str] = None
     pair: Optional[str] = None
     committee_decision: CommitteeDecision = "NO_TRADE"
     action_direction: Literal["BUY", "SELL", "NONE"] = "NONE"

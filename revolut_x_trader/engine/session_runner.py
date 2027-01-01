@@ -20,6 +20,7 @@ from revolut_x_trader.config import AppConfig
 from revolut_x_trader.engine.dual_paper import DualPaperEngine
 from revolut_x_trader.locks import process_lock
 from revolut_x_trader.models import PaperSessionRecord, new_id, utc_now_iso
+from revolut_x_trader.research.universe import Universe
 from revolut_x_trader.risk.guardrails import RiskManager
 from revolut_x_trader.storage.db import Database
 
@@ -106,10 +107,12 @@ class SevenDayPaperSessionRunner:
         return {"timestamp": utc_now_iso(), "session_completed": True, "reports": self.dual.write_daily_reports()}
 
     def _ensure_scan_job(self) -> str:
+        pairs = Universe(self.config, self.db).active_pairs()
         for job in self.db.list_browser_jobs(50, statuses=OPEN_JOB_STATUSES):
-            if job.job_type == "multi_pair_scan":
+            # A universe-verification scan must not stand in for the trading scan.
+            if job.job_type == "multi_pair_scan" and set(pairs) <= set(job.payload.get("pairs", [])):
                 return job.id
-        return self.browser.queue_multi_pair_scan(self.config.dual_paper.pairs).id
+        return self.browser.queue_multi_pair_scan(pairs).id
 
     def _await_job(self, job_id: str, wait_seconds: int) -> dict[str, Any]:
         deadline = time.monotonic() + max(0, wait_seconds)

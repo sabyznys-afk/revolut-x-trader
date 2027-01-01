@@ -190,6 +190,9 @@ research:
   interval_seconds: 300
   disabled_sources: [] # source names from research-sources
   max_article_events_per_cycle: 5 # bounded article retrieval from allowlisted publishers
+  # Candidates are only researched after a Revolut X observation and universe-approve.
+  universe_quote: EUR
+  candidate_assets: [BTC, ETH, SOL, XRP, ADA, DOGE, LINK, AVAX, DOT, LTC, BCH]
   x: # optional official X API; posts are chatter, never confirmation
     enabled: false # reads are billed per post (about $0.005 each); set true AND export X_API_BEARER_TOKEN
     max_posts_per_day: 500
