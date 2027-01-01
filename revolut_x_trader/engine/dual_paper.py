@@ -508,6 +508,16 @@ class DualPaperEngine:
                 return e
         return None
 
+    def _committee_exit(self, pos: PaperAccountPosition) -> Optional[InvestmentThesis]:
+        """A full exit the committee ordered after this position was opened."""
+        opened = _parse_iso(pos.opened_at)
+        return next(
+            (t for t in self.pending_theses()
+             if t.pair == pos.pair and t.committee_decision == "EXIT" and t.action_direction == "SELL"
+             and _parse_iso(t.created_at) > opened),
+            None,
+        )
+
     def _invalidate_thesis(self, thesis_id: Optional[str]) -> None:
         if not thesis_id:
             return
@@ -548,6 +558,10 @@ class DualPaperEngine:
                 contradict = self._contradiction(pos, news_events)
                 if contradict is not None:
                     exit_reason, invalidate = f"CONTRADICTORY_EVENT:{contradict.id}", True
+                else:
+                    ordered = self._committee_exit(pos)
+                    if ordered is not None:
+                        exit_reason = f"COMMITTEE_EXIT:{ordered.id}"
             if invalidate:
                 self._invalidate_thesis(pos.thesis_id)
 
@@ -730,6 +744,8 @@ class DualPaperEngine:
                 account, existing, bid_q, fx_rate, reason=proposal.reason, signal_id=proposal.id,
                 qty_to_close=_floor_to_step(existing.quantity_base * fraction, step) if fraction < 1.0 else None,
             )
+            if trd:
+                self._record_monitoring(account_id, existing, "REDUCE" if fraction < 1.0 else "EXIT", proposal.reason, bid_q, fx_rate)
             return self.db.list_paper_decisions(account_id, limit=1)[0], None, trd
 
         # Thesis must still be live, unconsumed by the market, and positive after ACTUAL costs.

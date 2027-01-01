@@ -69,3 +69,33 @@ def test_experiment_report_compares_accounts_and_warns_about_the_sample(tmp_path
     session = db.get_latest_paper_session()
     report = json.loads(Path(dual.write_experiment_report(session)).read_text(encoding="utf-8"))
     assert set(report["accounts"]) == {"PAPER_LARGE", "PAPER_SMALL"} and "no conclusion" in report["sample_warning"]
+
+
+def _committee_order(db, decision):
+    from revolut_x_trader.models import utc_now_iso
+
+    thesis = db.list_investment_theses(limit=1)[0]
+    order = thesis.model_copy(update={
+        "id": f"ith_{decision.lower()}", "event_id": f"ev_{decision.lower()}", "committee_decision": decision,
+        "action_direction": "SELL", "status": "ACTIVE", "created_at": utc_now_iso(), "expires_at": None,
+    })
+    db.save_investment_thesis(order)
+    return order
+
+
+def test_committee_exit_without_a_price_stays_pending(tmp_path):
+    _, db, dual, _ = _with_position(tmp_path)
+    _committee_order(db, "EXIT")
+    assert dual.manage_open_positions(ACCOUNT, {}, [], None) == []
+    assert _outcomes(db)[-1] == "PENDING_EXIT_DATA"
+    exits = dual.manage_open_positions(ACCOUNT, {"BTC-EUR": _fresh_snap()}, [], None)
+    assert len(exits) == 1 and exits[0]["reason"].startswith("COMMITTEE_EXIT")
+
+
+def test_committee_reduce_is_audited(tmp_path):
+    cfg, db, dual, _ = _with_position(tmp_path)
+    order = _committee_order(db, "REDUCE")
+    proposal = dual.macro_engine.thesis_to_proposal(order, _fresh_snap(), None)
+    held = db.list_paper_positions(ACCOUNT)[0].quantity_base
+    dual.evaluate_account_for_signal(ACCOUNT, proposal, _fresh_snap(), None, thesis=order)
+    assert db.list_paper_positions(ACCOUNT)[0].quantity_base < held and _outcomes(db)[-1] == "REDUCE"
