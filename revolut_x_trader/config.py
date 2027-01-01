@@ -201,6 +201,9 @@ class MacroEngineConfig(BaseModel):
     max_snapshot_age_seconds: int = 120
     require_bid_ask_for_paper_fill: bool = True
     max_correlated_event_exposure_pct: float = 25.0
+    # Positions whose 30-day correlation is at least the threshold share one exposure budget.
+    max_correlated_price_exposure_pct: float = 40.0
+    correlation_threshold: float = 0.8
     max_event_horizon_hours: int = 168
     prompt_version: str = "macro_committee_v2"
     min_ai_confidence: float = 0.50

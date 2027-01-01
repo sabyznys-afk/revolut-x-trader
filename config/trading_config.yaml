@@ -137,6 +137,8 @@ dual_paper:
     max_snapshot_age_seconds: 120
     require_bid_ask_for_paper_fill: true
     max_correlated_event_exposure_pct: 25.0
+    max_correlated_price_exposure_pct: 40.0 # assets that move together share this cap
+    correlation_threshold: 0.8 # 30-day daily correlation; unknown counts as correlated
     max_event_horizon_hours: 168
     prompt_version: "macro_committee_v2"
     entry_window_hours: 6              # a thesis older than this opens nothing

@@ -23,6 +23,7 @@ from revolut_x_trader.market.data_feed import MarketDataFeed
 from revolut_x_trader.market.fx import FxRateService, decompose_pnl_eur, quote_to_eur
 from revolut_x_trader.market.indicators import analyze_technicals, compute_correlations
 from revolut_x_trader.market.macro_context import MacroContextService
+from revolut_x_trader.engine.allocator import correlated_exposure_eur, rank
 from revolut_x_trader.market.quality import check_snapshot
 from revolut_x_trader.market.scan_proof import verify_scan
 from revolut_x_trader.news.evidence import EvidenceFetcher
@@ -46,7 +47,7 @@ from revolut_x_trader.models import (
 from revolut_x_trader.news.analyzer import NewsAnalyzer
 from revolut_x_trader.news.collector import NewsCollector
 from revolut_x_trader.risk.guardrails import RiskManager
-from revolut_x_trader.research.cross_asset import refresh_cross_asset
+from revolut_x_trader.research.cross_asset import load_cross_asset, refresh_cross_asset
 from revolut_x_trader.research.universe import Universe
 from revolut_x_trader.research.service import content_hash, enabled_sources
 from revolut_x_trader.storage.db import Database
@@ -771,6 +772,20 @@ class DualPaperEngine:
             self._decide(dec)
             return dec, None, None
 
+        # Assets that move together are one bet: cap their combined value.
+        linked_eur = correlated_exposure_eur(load_cross_asset(self.db), pair, positions, mcfg.correlation_threshold)
+        max_linked_eur = equity_eur * (mcfg.max_correlated_price_exposure_pct / 100.0)
+        remaining_linked_eur = max(0.0, max_linked_eur - linked_eur)
+        if remaining_linked_eur < rules.min_order_eur <= max_linked_eur:
+            dec = PaperDecisionRecord(
+                account_id=account_id, session_id=account.session_id, signal_id=proposal.id,
+                event_id=event_id, thesis_id=thesis_id, strategy_name=self.config.dual_paper.strategy_name,
+                pair=pair, side="BUY", decision="SKIPPED_CORRELATED_EXPOSURE", remaining_cash_eur=account.cash_eur,
+                reason=f"Positions correlated with {pair} already total €{linked_eur:.2f} / €{max_linked_eur:.2f}.",
+            )
+            self._decide(dec)
+            return dec, None, None
+
         target_risk_eur = equity_eur * (acfg.target_risk_per_trade_pct / 100.0)
         max_pos_eur = equity_eur * (acfg.max_position_pct / 100.0)
         already_in_pair_eur = (existing_pos.quantity_base * existing_pos.current_price_eur) if existing_pos else 0.0
@@ -798,7 +813,7 @@ class DualPaperEngine:
             stop_dist_pct = 0.015
 
         intended_alloc_eur = target_risk_eur / stop_dist_pct
-        max_allowed_eur = min(intended_alloc_eur, remaining_pair_cap_eur, remaining_exp_cap_eur, remaining_corr_cap, account.cash_eur * 0.995)
+        max_allowed_eur = min(intended_alloc_eur, remaining_pair_cap_eur, remaining_exp_cap_eur, remaining_corr_cap, remaining_linked_eur, account.cash_eur * 0.995)
 
         raw_qty = max_allowed_eur / entry_eur_raw
         exec_qty = _floor_to_step(raw_qty, step)
@@ -1179,6 +1194,16 @@ class DualPaperEngine:
                     self.db.save_signal(prop)
                     shared.append((thesis, prop))
 
+        ranked, outranked = rank(shared)
+        shared = [(c.thesis, c.proposal) for c in ranked]
+        allocation = [
+            {"rank": i + 1, "pair": c.proposal.pair, "side": c.proposal.side, "score": c.score, "event_id": c.thesis.event_id, "status": "CONSIDERED"}
+            for i, c in enumerate(ranked)
+        ] + [
+            {"rank": None, "pair": c.proposal.pair, "side": c.proposal.side, "score": c.score, "event_id": c.thesis.event_id, "status": why}
+            for c, why in outranked
+        ]
+
         decisions_by_acct: dict[str, list[dict[str, Any]]] = {aid: [] for aid in accounts}
         for thesis, prop in shared:
             for aid in accounts:
@@ -1233,6 +1258,7 @@ class DualPaperEngine:
             "events_analyzed": len(intel["analyses"]),
             "analyses": intel["analyses"],
             "theses": intel["theses"],
+            "allocation": allocation,
             "shared_signals_count": len(shared),
             "shared_signals": [p.model_dump() for _, p in shared],
             "exits": exits_by_acct,

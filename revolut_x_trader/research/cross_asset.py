@@ -100,7 +100,14 @@ def analyze_cross_asset(candles: dict[tuple[str, int], list[Candle]], pairs: lis
             "windows": windows,
             "correlation_change_30d_vs_90d": None if recent is None or long is None else round(recent - long, 3),
         }
+    pairwise: dict[str, float] = {}
+    for i, first in enumerate(pairs):
+        for second in pairs[i + 1:]:
+            window = relative_window(candles.get((first, 1440), []), candles.get((second, 1440), []), 30)
+            if window.get("correlation") is not None:
+                pairwise[f"{first}|{second}"] = window["correlation"]
     return {
+        "correlations_30d": pairwise,
         "computed_at": utc_now_iso(), "source": SOURCE, "benchmark": btc,
         "btc_regime": btc_regime(candles.get((btc, 1440), [])), "assets": assets,
         "missing": [f"{a} {w}" for a, v in assets.items() for w, x in v["windows"].items() if x["status"] != "OK"],
