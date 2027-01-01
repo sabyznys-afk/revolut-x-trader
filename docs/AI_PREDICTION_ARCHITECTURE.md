@@ -87,3 +87,37 @@ python -m revolut_x_trader.cli --config <your config> ai-shadow report
 python -m revolut_x_trader.cli --config <your config> ai-shadow verify
 ```
 `--source-db` picks the experiment database, `--shadow-db` the output, `--llm` also records the Gemma committee.
+
+## Optional: PAPER_CLAUDE_OPUS_V1
+
+Claude Opus 5.6 as an independent analyst through the official Claude API. It is a second, separate shadow strategy:
+own command, own database, own budget. The hybrid shadow above neither imports nor waits for it.
+
+| Module | Job |
+|---|---|
+| `packets.py` | One event packet for every provider, the instructions, the answer format, the validator and the tickets |
+| `claude.py` | The provider, the access check and the cost ledger |
+| `claude_study.py` | The comparison on fixed events ([protocol](CLAUDE_OPUS_PROTOCOL.md), [results](CLAUDE_OPUS_EVALUATION.md)) |
+| `claude_shadow.py` | Forward forecasts for live events, recorded before the outcome |
+
+To switch it on, all three are needed:
+1. `pip install anthropic`
+2. the environment variable `ANTHROPIC_API_KEY`, set on this computer with a key from the
+   [Claude Console](https://platform.claude.com/). A claude.ai or Claude Code sign-in is not used.
+3. `claude.max_budget_usd` above 0 in the configuration. It is the lifetime limit for the whole ledger.
+
+```powershell
+python -m revolut_x_trader.cli --config <your config> claude-shadow status
+python -m revolut_x_trader.cli --config <your config> claude-shadow run
+python -m revolut_x_trader.cli --config <your config> claude-shadow report
+```
+
+- Before a call is sent, its worst-case cost is reserved in the ledger. If that would exceed the total budget or the
+  token limit for one event, the call is not made. If a reply is lost, the reservation stays counted as spent.
+- The ledger stores model, API version, prompt version, effort, request id, tokens and cost for each call. It never
+  stores the key.
+- The address is fixed to `api.anthropic.com`, there are no automatic retries, no tools and no fallback model. Another
+  model's answer would be scored as if it were Opus 5.6, so it is rejected.
+- `BUY` views carry a full ticket for EUR 1,000 and EUR 500. The stored decision is always `NO_TRADE`.
+- Claude Opus 5.6 requires 30-day data retention at Anthropic. Packets contain public news and market data only, no
+  account information.
