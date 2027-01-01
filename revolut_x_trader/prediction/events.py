@@ -130,13 +130,14 @@ def build_stories(rows: list[dict[str, Any]], window_hours: float = 24.0, min_ja
                 if st.second_ts is None:
                     st.second_ts = r["ts"]
             continue
-        # Tags come from the headline only: excerpts can be rewritten long after publication.
+        # Tags come from the headline only. An excerpt is kept only if the page was not touched after the story
+        # became actionable, because a later rewrite could describe what the price did next.
         title = r["title"]
         _, _, score, _ = _deterministic_sentiment_and_impact(title, True, "wire")
         sid = len(stories)
         stories.append(
             Story(
-                id=f"{r['source']}:{r['id']}", title=title, summary=r.get("summary", ""), first_ts=r["ts"], second_ts=None,
+                id=f"{r['source']}:{r['id']}", title=title, summary=r.get("summary", "") if r["edit_h"] * 60 <= LATENCY_MINUTES else "", first_ts=r["ts"], second_ts=None,
                 outlets=[r["source"]], outlet_ts=[r["ts"]], assets=[a for a in _detect_assets(title) if a in ASSETS],
                 categories=[c for c in _detect_categories(title, []) if c in EVENT_CATEGORIES],
                 sentiment=score, impact=abs(score), reactive=bool(_REACTIVE.search(title)),

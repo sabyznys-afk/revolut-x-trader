@@ -6,8 +6,10 @@ from revolut_x_trader.browser import scripts as browser_scripts
 from revolut_x_trader.config import PaperAccountConfig, load_config
 from revolut_x_trader.evaluation.event_first import (
     EventFirstEvaluator,
+    _outcome_for_horizon,
     build_point_in_time_features,
     inventory_historical_database,
+    load_readonly_archive,
     size_account_buy_order,
     size_account_sell_order,
 )
@@ -137,6 +139,35 @@ def test_5_historical_features_never_read_candles_after_decision_ts():
     feat = build_point_in_time_features(_make_event("f_ev", dec_ts, "f_c"), dec_ts, candles, candles)
     assert feat["max_candle_ts_used"] < dec_ts
     assert feat["atr_pct"] < 10.0
+
+
+def test_bar_still_forming_at_the_decision_is_not_a_feature():
+    base = 1_700_000_000
+    candles = _make_candles("BTC-EUR", base, 120)
+    dec_ts = base + 60 * 3600 + 1800  # half way through bar 60
+    candles[60] = Candle(pair="BTC-EUR", timestamp=base + 60 * 3600, open=100.0, high=9999.0, low=1.0, close=9999.0, volume=1000.0)
+    feat = build_point_in_time_features(_make_event("f_ev", dec_ts, "f_c"), dec_ts, candles, candles)
+    assert feat["max_candle_ts_used"] == base + 59 * 3600
+    assert feat["atr_pct"] < 10.0 and abs(feat["pre_mom_24h_pct"]) < 1.0
+
+
+def test_daily_bars_never_enter_the_hourly_archive(tmp_path):
+    db_path = tmp_path / "archive.db"
+    db = Database(db_path)
+    day = 1_700_006_400
+    db.save_candles(_make_candles("BTC-EUR", day, 24))
+    db.save_candles([Candle(pair="BTC-EUR", interval_minutes=1440, timestamp=day - 86400, open=100.0, high=900.0, low=1.0, close=900.0, volume=1.0)])
+    _, candles, _ = load_readonly_archive(db_path)
+    assert len(candles["BTC-EUR"]) == 24
+    assert max(c.high for c in candles["BTC-EUR"]) < 900.0
+
+
+def test_horizon_is_measured_open_to_open():
+    base = 1_700_000_000
+    c = _make_candles("BTC-EUR", base, 30, drift=0.01)
+    out = _outcome_for_horizon(c, c[0], 4, cost_rate=0.0, fee_rate=0.0)
+    assert out is not None and out["exit_ts"] == base + 4 * 3600
+    assert abs(out["gross_return_pct"] - (1.01**4 - 1) * 100) < 1e-3
 
 
 def test_6_to_9_chronological_split_embargo_no_cluster_leak_and_costs():

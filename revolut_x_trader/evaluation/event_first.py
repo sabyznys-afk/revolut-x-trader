@@ -8,7 +8,8 @@ Guarantees:
 1. Opens any inspected historical SQLite database strictly READ-ONLY (`mode=ro`).
 2. Excludes events with estimated, missing, invalid, or future-dated timestamps.
 3. Strips corrections/retractions that happened AFTER `decision_ts`.
-4. Computes all market features strictly from closed candles with `timestamp < decision_ts`.
+4. Computes all market features strictly from hourly candles that had CLOSED by `decision_ts`
+   (`timestamp` is the bar's open time, so a bar counts only once `timestamp + 3600 <= decision_ts`).
 5. Never calls a current LLM (e.g. Gemma) to reinterpret old events with hindsight.
 6. Splits chronologically by `cluster_key` with an embargo >= max holding horizon (72h).
 7. Enforces full Part 5 long-only spot position sizing (never rounds upward past any limit).
@@ -31,6 +32,7 @@ from revolut_x_trader.config import AppConfig, PaperAccountConfig
 from revolut_x_trader.models import Candle, NewsEvent
 
 HORIZONS_HOURS: tuple[int, ...] = (1, 4, 24, 72)
+BAR_SECONDS: int = 3600
 MIN_TRAIN_EVENTS: int = 20
 MIN_OOS_EVENTS: int = 10
 MIN_TRADES_FOR_PROFIT_FACTOR: int = 10
@@ -134,7 +136,11 @@ def load_readonly_archive(db_path: Path) -> tuple[list[NewsEvent], dict[str, lis
                 events.append(_row_to_event(r))
         candles_by_pair: dict[str, list[Candle]] = {}
         if "candles" in tables:
-            for r in conn.execute("SELECT pair, timestamp, open, high, low, close, volume FROM candles ORDER BY pair, timestamp ASC").fetchall():
+            # The table also stores daily bars. Mixed into an hourly series, a daily bar stamped 00:00 hands
+            # every event of that day the evening's close, so only hourly bars may be loaded here.
+            for r in conn.execute(
+                "SELECT pair, timestamp, open, high, low, close, volume FROM candles WHERE interval_minutes = 60 ORDER BY pair, timestamp ASC"
+            ).fetchall():
                 c = Candle(
                     pair=r["pair"],
                     timestamp=int(r["timestamp"]),
@@ -227,7 +233,7 @@ def build_point_in_time_features(
     """Build strictly point-in-time auditable features using ONLY information <= `decision_ts`.
 
     - Any correction or retraction whose `revised_at` is strictly AFTER `decision_ts` is ignored.
-    - Every candle consumed MUST have `timestamp < decision_ts` (no same-bar or future candles).
+    - Every candle consumed MUST have closed by `decision_ts` (the bar still forming is the future).
     - No current-LLM hindsight interpretation is invoked.
     """
     revised_ts = _to_unix(event.revised_at) if event.revised_at else None
@@ -235,8 +241,8 @@ def build_point_in_time_features(
     effective_retracted = event.retracted if revision_known else False
     effective_revision = event.revision if revision_known else 1
 
-    past_pair = [c for c in pair_candles if c.timestamp < decision_ts]
-    past_btc = [c for c in btc_candles if c.timestamp < decision_ts]
+    past_pair = [c for c in pair_candles if c.timestamp + BAR_SECONDS <= decision_ts]
+    past_btc = [c for c in btc_candles if c.timestamp + BAR_SECONDS <= decision_ts]
     max_candle_ts = max((c.timestamp for c in (*past_pair, *past_btc)), default=None)
 
     pre_mom_24h = 0.0
@@ -247,10 +253,10 @@ def build_point_in_time_features(
     if len(past_btc) >= 25 and past_btc[-25].close > 0:
         btc_mom_24h = (past_btc[-1].close - past_btc[-25].close) / past_btc[-25].close * 100.0
 
-    btc_regime, btc_regime_num = _btc_regime_before(btc_candles, decision_ts)
-    atr_pct = _atr_pct_before(pair_candles, decision_ts, period=14)
-    rsi = _rsi_before(pair_candles, decision_ts, period=14)
-    corr, beta = _corr_and_beta_before(pair_candles, btc_candles, decision_ts)
+    btc_regime, btc_regime_num = _btc_regime_before(past_btc, decision_ts)
+    atr_pct = _atr_pct_before(past_pair, decision_ts, period=14)
+    rsi = _rsi_before(past_pair, decision_ts, period=14)
+    corr, beta = _corr_and_beta_before(past_pair, past_btc, decision_ts)
     cats = {c.lower() for c in event.categories}
     origins_n = len(event.independent_origins or event.corroborating_sources)
 
@@ -258,7 +264,7 @@ def build_point_in_time_features(
         "decision_ts": decision_ts,
         "decision_at": _to_iso(decision_ts),
         "max_candle_ts_used": max_candle_ts,
-        "feature_availability_rule": "event.published_at <= decision_ts; corrections gated by revised_at <= decision_ts; candles strictly < decision_ts",
+        "feature_availability_rule": "event.published_at <= decision_ts; corrections gated by revised_at <= decision_ts; candles closed by decision_ts",
         "effective_retracted": effective_retracted,
         "effective_revision": effective_revision,
         "sentiment_score": float(event.impact_score) if not effective_retracted else 0.0,
@@ -561,8 +567,9 @@ def _outcome_for_horizon(after_bars: list[Candle], entry_bar: Candle, horizon_h:
     if exit_bar is None or (exit_bar.timestamp - target_ts) > 2 * 3600:
         return None
     entry_px = entry_bar.open * (1.0 + cost_rate)
-    exit_px = exit_bar.close * (1.0 - cost_rate)
-    gross_ret = (exit_bar.close - entry_bar.open) / entry_bar.open * 100.0
+    # Open to open: using the exit bar's close would hold one hour longer than the stated horizon.
+    exit_px = exit_bar.open * (1.0 - cost_rate)
+    gross_ret = (exit_bar.open - entry_bar.open) / entry_bar.open * 100.0
     net_ret = ((exit_px * (1.0 - fee_rate)) / (entry_px * (1.0 + fee_rate)) - 1.0) * 100.0
     return {
         "exit_ts": exit_bar.timestamp,
