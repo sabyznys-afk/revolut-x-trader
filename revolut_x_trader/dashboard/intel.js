@@ -18,9 +18,18 @@
 
   function runner(r) {
     const s = r.session || {};
-    return section('Seven-day runner', `<div><span class="badge ${r.runner_state === 'RUNNING' ? 'ok' : 'warn'}">${esc(r.runner_state)}</span>
-      session ${esc(s.id)} (${esc(s.status)}) · clock ${r.seven_day_clock_started ? `started ${when(s.started_at)}, ends ${when(s.ends_at)}` : 'not started'}</div>
-      <div class="muted">Last validated Revolut X scan: ${when(r.last_validated_scan_at)} · open browser jobs: ${esc(r.pending_browser_jobs)} · ${esc(r.reasoning_model)} ${r.reasoning_model_available ? 'available' : 'unavailable'} · LIVE ${r.live_mode_locked ? 'locked' : 'NOT locked'}</div>`);
+    const h = r.health_dimensions || {};
+    const pill = (label, ok, text) => `<span class="badge ${ok ? 'ok' : 'warn'}">${label}: ${esc(text)}</span>`;
+    const reasons = (r.degraded_reasons || []).length ? `<div class="muted" style="margin-top:4px;"><b>Degraded reasons:</b> ${r.degraded_reasons.map(esc).join(' · ')}</div>` : '';
+    return section('Seven-day runner & health dimensions', `<div style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:6px;">
+      ${pill('PROCESS', h.process_running, h.process_running ? 'RUNNING' : 'STOPPED')}
+      ${pill('BROWSER WORKER', h.worker_healthy, h.worker_healthy ? 'HEALTHY' : (r.worker_state || 'MISSING'))}
+      ${pill('LAST CYCLE', h.last_cycle_succeeded, h.last_cycle_succeeded ? 'OK' : 'INCOMPLETE')}
+      ${pill('EXPERIMENT', h.experiment_active, s.status || r.runner_state || 'UNKNOWN')}
+      <span class="badge ${r.live_mode_locked ? 'ok' : 'bad'}">LIVE: ${r.live_mode_locked ? 'LOCKED' : 'NOT LOCKED'}</span>
+    </div>
+      <div>session ${esc(s.id)} (${esc(s.status)}) · cycles ${esc(r.completed_successful_cycles ?? 0)} ok / ${esc(r.current_cycle ?? 0)} total · clock ${r.seven_day_clock_started ? `started ${when(s.started_at)}, ends ${when(s.ends_at)}` : 'not started'}</div>
+      <div class="muted">Last validated Revolut X scan: ${when(r.last_validated_scan_at)} · open browser jobs: ${esc(r.pending_browser_jobs)} · ${esc(r.reasoning_model)} ${r.reasoning_model_available ? 'available' : 'unavailable'}</div>${reasons}`);
   }
 
   function market(m) {

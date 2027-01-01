@@ -11,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
 from revolut_x_trader.config import AppConfig
+from revolut_x_trader.engine.supervision import remove_pid_file, write_pid_file
 from revolut_x_trader.locks import process_lock
 from revolut_x_trader.market.macro_context import MacroContextService
 from revolut_x_trader.models import NewsEvent, NewsItem, utc_now_iso
@@ -104,23 +105,32 @@ class ResearchService:
 
     def run_loop(self, interval_seconds: int, max_passes: Optional[int] = None) -> None:
         interval = max(60, interval_seconds)
-        lock = self.config.resolve_path(self.config.storage.database_path).parent / "research_daemon.lock"
+        data_dir = self.config.resolve_path(self.config.storage.database_path).parent
+        lock = data_dir / "research_daemon.lock"
+        pid_path = data_dir / "research_daemon.pid"
         with process_lock(lock) as acquired:
             if not acquired:
                 raise RuntimeError("A research daemon is already running for this database.")
-            passes = 0
-            while True:
-                passes += 1
-                started = time.monotonic()
-                result = self.collect_once()
-                logger.info(
-                    "research pass #%d: sources %s/%s, %s new items, %s events, errors=%s",
-                    passes, result["sources_ok"], result["sources_total"], result["new_items"], result["events"],
-                    list(result["errors"]),
-                )
-                if max_passes is not None and passes >= max_passes:
-                    return
-                time.sleep(max(5.0, interval - (time.monotonic() - started)))
+            import os
+
+            my_pid = os.getpid()
+            write_pid_file(pid_path, my_pid)
+            try:
+                passes = 0
+                while True:
+                    passes += 1
+                    started = time.monotonic()
+                    result = self.collect_once()
+                    logger.info(
+                        "research pass #%d: sources %s/%s, %s new items, %s events, errors=%s",
+                        passes, result["sources_ok"], result["sources_total"], result["new_items"], result["events"],
+                        list(result["errors"]),
+                    )
+                    if max_passes is not None and passes >= max_passes:
+                        return
+                    time.sleep(max(5.0, interval - (time.monotonic() - started)))
+            finally:
+                remove_pid_file(pid_path, owner_pid=my_pid)
 
 
 def source_health(config: AppConfig, db: Database) -> list[dict[str, Any]]:

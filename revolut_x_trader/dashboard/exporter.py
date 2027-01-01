@@ -34,7 +34,20 @@ def _sanitize_value(obj: Any) -> Any:
     if isinstance(obj, dict):
         out: dict[str, Any] = {}
         for k, v in obj.items():
-            if k in ("script_path", "database_path", "emergency_stop_file", "log_file", "audit_log_file"):
+            if k in (
+                "script_path",
+                "database_path",
+                "emergency_stop_file",
+                "log_file",
+                "audit_log_file",
+                "lock_file",
+                "pid",
+                "command",
+                "pending_dir",
+                "inbox_dir",
+                "pending_job_dir",
+                "result_inbox_dir",
+            ):
                 continue
             out[k] = _sanitize_value(v)
         return out

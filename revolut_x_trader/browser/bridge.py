@@ -18,6 +18,7 @@ from revolut_x_trader.browser.scripts import (
 from revolut_x_trader.browser.selectors import SelectorRegistry, check_ui_drift
 from revolut_x_trader.config import AppConfig
 from revolut_x_trader.engine.lifecycle import OrderLifecycleManager
+from revolut_x_trader.engine.supervision import DEFAULT_WORKER_ID, WorkerHealthTracker
 from revolut_x_trader.market.quality import CLOCK_SKEW_SECONDS, check_snapshot, parse_iso
 from revolut_x_trader.models import (
     BrowserJob,
@@ -107,6 +108,7 @@ class BrowserJobQueue:
             d.mkdir(parents=True, exist_ok=True)
         self.selectors = SelectorRegistry(config.resolve_path(config.browser.selectors_file))
         self.reconciler = PortfolioReconciler(db, required_landmarks=self.selectors.required_health_landmarks)
+        self.worker_health = WorkerHealthTracker(config, db)
 
     def enqueue(
         self,
@@ -188,7 +190,7 @@ class BrowserJobQueue:
                 self._retire_files(script.stem)
         return expired
 
-    def claim_next(self) -> Optional[dict[str, Any]]:
+    def claim_next(self, worker_id: str = DEFAULT_WORKER_ID) -> Optional[dict[str, Any]]:
         """Called by the Antigravity worker: take the oldest open market-observation job."""
         self.expire_stale_jobs()
         waiting = self.db.list_browser_jobs(200, statuses=("PENDING", "EXPORTED"))
@@ -201,6 +203,13 @@ class BrowserJobQueue:
             self._mark(job, "EXECUTING")
             self.db.save_browser_job(job)
             self.db.set_state("browser_worker_last_claim", job.claimed_at)
+            self.worker_health.record_heartbeat(
+                worker_id=worker_id,
+                state="EXECUTING",
+                current_job_id=job.id,
+                job_started_at=job.claimed_at,
+                last_browser_interaction_at=job.claimed_at,
+            )
             return {
                 "job_id": job.id,
                 "job_type": job.job_type,
@@ -209,13 +218,20 @@ class BrowserJobQueue:
                 "write_result_to": str(self.inbox_path(job.id)),
                 "expires_in_seconds": self.config.browser.job_lease_seconds,
             }
+        self.worker_health.record_heartbeat(worker_id=worker_id, state="POLLING")
         return None
 
-    def fail_job(self, job_id: str, error: str) -> bool:
+    def fail_job(self, job_id: str, error: str, worker_id: str = DEFAULT_WORKER_ID) -> bool:
         job = self.db.get_browser_job(job_id)
         if not job or job.status not in OPEN_JOB_STATUSES:
             return False
         self._close(job, "FAILED", error or "Worker reported failure.")
+        self.worker_health.record_heartbeat(
+            worker_id=worker_id,
+            state="ERROR",
+            last_error=error or "Worker reported failure.",
+            increment_failures=True,
+        )
         return True
 
     def process_inbox(self) -> list[dict[str, Any]]:
@@ -263,6 +279,7 @@ class BrowserJobQueue:
             "inbox_dir": str(self.inbox_dir),
             "last_worker_claim": self.db.get_state("browser_worker_last_claim", "") or None,
             "last_validated_scan_at": self.db.get_state("last_validated_scan_at", "") or None,
+            "worker_health": self.worker_health.health(),
         }
 
     def _accept_snapshot(
@@ -416,9 +433,31 @@ class BrowserJobQueue:
                     job.error = "No valid observation for: " + ", ".join(
                         f"{p} ({summary['rejected'].get(p, 'absent from result')})" for p in missing
                     )
+                    self.worker_health.record_heartbeat(
+                        worker_id=self.db.get_state("browser_worker_active_id", DEFAULT_WORKER_ID) or DEFAULT_WORKER_ID,
+                        state="IDLE",
+                        last_browser_interaction_at=job.completed_at,
+                        last_error=job.error,
+                        increment_failures=True,
+                    )
                 else:
                     self._mark(job, "VALIDATED")
-                    self.db.set_state("last_validated_scan_at", utc_now_iso())
+                    now_val = utc_now_iso()
+                    self.db.set_state("last_validated_scan_at", now_val)
+                    self.worker_health.record_heartbeat(
+                        worker_id=self.db.get_state("browser_worker_active_id", DEFAULT_WORKER_ID) or DEFAULT_WORKER_ID,
+                        state="IDLE",
+                        last_successful_scan_at=now_val,
+                        last_browser_interaction_at=now_val,
+                        reset_failures=True,
+                    )
+            elif not ok:
+                self.worker_health.record_heartbeat(
+                    worker_id=self.db.get_state("browser_worker_active_id", DEFAULT_WORKER_ID) or DEFAULT_WORKER_ID,
+                    state="ERROR",
+                    last_error=job.error,
+                    increment_failures=True,
+                )
             self.db.save_browser_job(job)
             dest_dir = self.completed_dir if ok else self.failed_dir
             (dest_dir / f"{job_id}.json").write_text(json.dumps(result, indent=2), encoding="utf-8")

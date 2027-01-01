@@ -77,3 +77,31 @@ Manual recovery of one result: `python run_bot.py browser-worker submit --job-id
 
 The worker loop ends if the Antigravity agent stops, hits a quota or the machine sleeps. The runner then
 shows `WAITING_FOR_BROWSER_WORKER`, trades nothing, and resumes when the worker returns.
+
+## Phase 2 Supervision & Antigravity Lifecycle Boundary
+
+- **Platform limitation:** Antigravity's native `webview_browser` tool can only execute inside an active
+  Antigravity agent turn. A standalone Python daemon (`dual-paper-daemon` or `research-daemon`) cannot
+  call `webview_browser`, and this repository explicitly forbids Playwright, Selenium, CDP, external
+  browsers, and direct Revolut API execution.
+- **Implication for a 7-day experiment:** A continuous 7-day browser-observed run requires an active
+  Antigravity agent session keeping the worker loop alive (with periodic heartbeats). When the agent
+  turn pauses or closes, the worker heartbeat goes stale after `supervision.worker_heartbeat_stale_seconds`
+  (default `120s`).
+- **Fail-closed `DEGRADED` behavior:** Whenever the worker heartbeat expires, a scan misses its deadline,
+  market pairs go stale, Ollama becomes unavailable, ledgers fail reconciliation, or research becomes
+  stale, the session immediately transitions from `ACTIVE` to `DEGRADED` (recording the transition in
+  `session_state_transitions` without altering the original 7-day `started_at`/`ends_at`). While `DEGRADED`,
+  no new entries are opened and cached scans from earlier cycles are never reused.
+- **Recovery gate:** Returning `DEGRADED -> ACTIVE` requires a fresh heartbeat, a fresh validated scan
+  from the **current** cycle, reconciled ledgers, and all 8 health checks passing.
+- **Supervision commands:**
+
+```powershell
+python run_bot.py browser-worker heartbeat --worker-id antigravity-native-worker --state POLLING
+python run_bot.py paper-worker-health
+python run_bot.py paper-session-health
+python run_bot.py paper-supervisor-status
+python run_bot.py paper-supervisor-check
+python run_bot.py paper-checkpoint-report
+```

@@ -22,6 +22,7 @@ _RUNNER_FIELDS = (
     "runner_state", "runner_process_alive", "seven_day_clock_started", "remaining_hours",
     "last_validated_scan_at", "last_runner_tick", "pending_browser_jobs",
     "reasoning_model", "reasoning_model_available", "live_mode_locked",
+    "current_cycle", "completed_successful_cycles", "degraded_duration_seconds",
 )
 
 
@@ -240,6 +241,17 @@ def build_intelligence_view(config: AppConfig, db: Database, dual: DualPaperEngi
         "estimate_note": "Verified facts come from sources. Probabilities, returns, EV and confidence are AI estimates.",
         "runner": {
             **{k: status.get(k) for k in _RUNNER_FIELDS},
+            "health_dimensions": {
+                "process_running": bool(status.get("runner_process_alive")),
+                "worker_healthy": bool((status.get("worker_health") or {}).get("is_healthy")),
+                "last_cycle_succeeded": bool(
+                    (status.get("session_health") or {}).get("checks", {}).get("current_scan_validated", {}).get("ok")
+                    and (status.get("completed_successful_cycles") or 0) > 0
+                ),
+                "experiment_active": session.get("status") == "ACTIVE" and bool((status.get("session_health") or {}).get("healthy")),
+            },
+            "degraded_reasons": (status.get("session_health") or {}).get("degraded_reasons", []),
+            "worker_state": (status.get("worker_health") or {}).get("state", "MISSING"),
             "session": {k: session.get(k) for k in ("id", "strategy_name", "status", "started_at", "ends_at")},
         },
         "events": [_event_row(db, e) for e in events.values()],

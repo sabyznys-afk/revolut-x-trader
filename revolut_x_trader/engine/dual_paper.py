@@ -181,7 +181,7 @@ class DualPaperEngine:
         """Explicit, auditable start of a new experiment. The previous one is archived first."""
         session, accounts = self.ensure_initialized()
         dp = self.config.dual_paper
-        current = session.strategy_name == dp.strategy_name and session.status in ("PAUSED", "ACTIVE")
+        current = session.strategy_name == dp.strategy_name and session.status in ("PAUSED", "ACTIVE", "DEGRADED")
         if current and not reset_accounts:
             return {"created": False, "session": session.model_dump(), "reason": "A current session already exists."}
         dirty = [a for a, acct in accounts.items() if not self._account_is_pristine(acct)]

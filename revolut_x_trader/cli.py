@@ -9,6 +9,13 @@ from revolut_x_trader.config import load_config
 from revolut_x_trader.engine.dual_paper import DualPaperEngine
 from revolut_x_trader.engine.orchestrator import TradingOrchestrator
 from revolut_x_trader.engine.session_runner import SevenDayPaperSessionRunner
+from revolut_x_trader.engine.supervision import (
+    DEFAULT_WORKER_ID,
+    ProcessSupervisor,
+    WorkerHealthTracker,
+    build_operational_checkpoint,
+    render_checkpoint_markdown,
+)
 from revolut_x_trader.evaluation.event_backtester import EventDrivenBacktester
 from revolut_x_trader.evaluation.event_first import (
     EventFirstEvaluator,
@@ -56,10 +63,12 @@ def main(argv: list[str] | None = None) -> int:
 
     sub.add_parser("browser-worker-status", help="Show open browser jobs, inbox paths and last worker activity")
     p_worker = sub.add_parser("browser-worker", help="Protocol used by the Antigravity worker to claim and return jobs")
-    p_worker.add_argument("action", choices=["next", "submit", "fail"])
+    p_worker.add_argument("action", choices=["next", "submit", "fail", "heartbeat"])
     p_worker.add_argument("--job-id", default=None)
     p_worker.add_argument("--file", default=None, help="Result JSON (submit)")
-    p_worker.add_argument("--error", default="Worker reported failure", help="Reason (fail)")
+    p_worker.add_argument("--error", default="Worker reported failure", help="Reason (fail/heartbeat)")
+    p_worker.add_argument("--worker-id", default=DEFAULT_WORKER_ID, help="Identifier of the native browser worker")
+    p_worker.add_argument("--state", default="POLLING", choices=["IDLE", "POLLING", "EXECUTING", "ERROR", "STOPPED"])
 
     p_dp_start = sub.add_parser("dual-paper-start", help="Create the PAPER_NEWS_MACRO_V1 session (archives any previous one)")
     p_dp_start.add_argument("--reset-accounts", action="store_true", help="Required if accounts hold history; it is archived first")
@@ -77,6 +86,13 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("dual-paper-report", help="Write daily JSON reports for both accounts and comparison")
     sub.add_parser("dual-paper-preflight", help="What still blocks the seven-day forward experiment")
     sub.add_parser("dual-paper-runner-status", help="Print 7-day forward paper session runner status")
+    sub.add_parser("paper-supervisor-status", help="Full supervision status (session, daemons, worker, scan freshness, Ollama, LIVE lock)")
+    sub.add_parser("paper-worker-health", help="Show native browser worker heartbeat, uptime and scan latency")
+    sub.add_parser("paper-session-health", help="Evaluate all 8 session health invariants and transition history")
+    p_sup_chk = sub.add_parser("paper-supervisor-check", help="Check daemon liveness (optional --auto-restart with backoff)")
+    p_sup_chk.add_argument("--auto-restart", action="store_true", help="Restart stopped/crashed Python daemons with backoff")
+    p_ckpt = sub.add_parser("paper-checkpoint-report", help="Write operational + trading Phase 2 checkpoint JSON and Markdown")
+    p_ckpt.add_argument("--out-dir", default=None, help="Report output directory (defaults to dual_paper.reports_dir)")
     p_dp_daemon = sub.add_parser("dual-paper-daemon", help="Run persistent 7-day dual paper session runner (read-only browser scans, NO real orders)")
     p_dp_daemon.add_argument("--interval", type=int, default=300)
     p_dp_daemon.add_argument("--max-ticks", type=int, default=None)
@@ -169,14 +185,23 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command == "browser-worker":
+        if args.action == "heartbeat":
+            hb = WorkerHealthTracker(config, db).record_heartbeat(
+                worker_id=args.worker_id,
+                state=args.state,
+                current_job_id=args.job_id,
+                last_error=args.error if args.state == "ERROR" else None,
+            )
+            print(json.dumps(hb.model_dump(), indent=2))
+            return 0
         if args.action == "next":
-            print(json.dumps(adapter.queue.claim_next() or {"job_id": None, "message": "No open job."}, indent=2))
+            print(json.dumps(adapter.queue.claim_next(worker_id=args.worker_id) or {"job_id": None, "message": "No open job."}, indent=2))
             return 0
         if not args.job_id or (args.action == "submit" and not args.file):
             parser.error("browser-worker submit needs --job-id and --file; fail needs --job-id")
         try:
             if args.action == "fail":
-                adapter.queue.fail_job(args.job_id, args.error)
+                adapter.queue.fail_job(args.job_id, args.error, worker_id=args.worker_id)
                 print(json.dumps({"job_id": args.job_id, "status": "FAILED"}, indent=2))
             else:
                 payload = json.loads(Path(args.file).read_text(encoding="utf-8-sig"))
@@ -249,6 +274,74 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "dual-paper-runner-status":
         runner = SevenDayPaperSessionRunner(config, db, dual_paper=dual_paper)
         print(json.dumps(runner.status(), indent=2))
+        return 0
+
+    if args.command == "paper-worker-health":
+        print(json.dumps(WorkerHealthTracker(config, db).health(), indent=2))
+        return 0
+
+    if args.command == "paper-session-health":
+        runner = SevenDayPaperSessionRunner(config, db, dual_paper=dual_paper)
+        st = runner.status()
+        out = {
+            "session_id": st["session"]["id"],
+            "session_status": st["session"]["status"],
+            "runner_state": st["runner_state"],
+            "degraded_duration_seconds": st["degraded_duration_seconds"],
+            "health": st["session_health"],
+            "recent_transitions": [t.model_dump() for t in db.list_session_transitions(st["session"]["id"], limit=20)],
+            "live_mode_locked": st["live_mode_locked"],
+        }
+        print(json.dumps(out, indent=2))
+        return 0
+
+    if args.command == "paper-supervisor-status":
+        runner = SevenDayPaperSessionRunner(config, db, dual_paper=dual_paper)
+        st = runner.status()
+        sup = ProcessSupervisor(config, db, config_path=args.config).status_summary()
+        procs = sup["processes"]
+        sh = st["session_health"]
+        wh = st["worker_health"]
+        out = {
+            "session_id": st["session"]["id"],
+            "session_status": st["session"]["status"],
+            "current_cycle": st["current_cycle"],
+            "completed_successful_cycles": st["completed_successful_cycles"],
+            "paper_daemon": procs.get("dual_paper_daemon"),
+            "research_daemon": procs.get("research_daemon"),
+            "native_browser_worker": wh,
+            "last_validated_scan": st["last_validated_scan_at"],
+            "scan_freshness_seconds": sh.get("scan_age_seconds"),
+            "scan_fresh": bool(sh["checks"]["current_scan_validated"]["ok"]),
+            "ollama_health": sh["checks"]["ollama_available"],
+            "last_reconciliation": sh["checks"]["ledgers_reconciled"],
+            "last_error": st["last_error"] or (wh.get("last_error") if not wh["is_healthy"] else None),
+            "restart_count": sup["total_restarts"],
+            "session_deadline": st["session"]["ends_at"],
+            "degraded_reasons": sh["degraded_reasons"],
+            "failure_domains": sup["failure_domains"],
+            "live_mode_locked": st["live_mode_locked"],
+        }
+        print(json.dumps(out, indent=2))
+        return 0
+
+    if args.command == "paper-supervisor-check":
+        sup = ProcessSupervisor(config, db, config_path=args.config)
+        print(json.dumps(sup.check(auto_restart=args.auto_restart), indent=2))
+        return 0
+
+    if args.command == "paper-checkpoint-report":
+        runner = SevenDayPaperSessionRunner(config, db, dual_paper=dual_paper)
+        data = build_operational_checkpoint(config, db, dual_paper, runner)
+        out_dir = Path(args.out_dir) if args.out_dir else config.resolve_path(config.dual_paper.reports_dir)
+        if not out_dir.is_absolute():
+            out_dir = config.resolve_path(str(out_dir))
+        out_dir.mkdir(parents=True, exist_ok=True)
+        jpath = out_dir / "phase2_checkpoint.json"
+        mpath = out_dir / "phase2_checkpoint.md"
+        jpath.write_text(json.dumps(data, indent=2, default=str), encoding="utf-8")
+        mpath.write_text(render_checkpoint_markdown(data), encoding="utf-8")
+        print(json.dumps({"json": str(jpath), "markdown": str(mpath), "session_status": data["session_status"], "cycles": data["operational_reliability"]["total_cycles_attempted"]}, indent=2))
         return 0
 
     if args.command == "dual-paper-daemon":
