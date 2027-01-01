@@ -222,4 +222,5 @@ def save_stories(stories: list[Story], path: Path) -> None:
 
 
 def load_stories(path: Path) -> list[Story]:
-    return [Story(**json.loads(x)) for x in path.read_text(encoding="utf-8").splitlines() if x]
+    with path.open(encoding="utf-8") as fh:  # line by line: the file is too big to hold twice
+        return [Story(**json.loads(x)) for x in fh if x.strip()]

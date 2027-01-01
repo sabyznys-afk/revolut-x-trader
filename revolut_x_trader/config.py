@@ -252,6 +252,18 @@ class DualPaperConfig(BaseModel):
     execution_rules: ExecutionRulesConfig = Field(default_factory=ExecutionRulesConfig)
 
 
+class ClaudeConfig(BaseModel):
+    """Optional paid research provider (PAPER_CLAUDE_OPUS_V1, shadow only). The API key comes from ANTHROPIC_API_KEY."""
+
+    max_budget_usd: float = Field(default=0.0, ge=0)  # lifetime total of the ledger; 0 switches paid calls off
+    max_tokens_per_event: int = Field(default=80_000, gt=0)
+    max_output_tokens: int = Field(default=8_000, ge=1_000, le=20_000)  # thinking included
+    effort: Literal["low", "medium", "high", "xhigh", "max"] = "medium"
+    max_events_per_pass: int = Field(default=3, ge=1)
+    max_event_age_hours: float = Field(default=6.0, gt=0)
+    committee: bool = False  # three more calls per event
+
+
 class AppConfig(BaseModel):
     mode: OperatingMode = "RESEARCH"
     allowed_pairs: list[str] = Field(
@@ -270,6 +282,7 @@ class AppConfig(BaseModel):
     dashboard: DashboardConfig = Field(default_factory=DashboardConfig)
     supervision: SupervisionConfig = Field(default_factory=SupervisionConfig)
     dual_paper: DualPaperConfig = Field(default_factory=DualPaperConfig)
+    claude: ClaudeConfig = Field(default_factory=ClaudeConfig)
     project_root: Path = Field(default_factory=lambda: Path(__file__).resolve().parent.parent)
 
     @model_validator(mode="after")
