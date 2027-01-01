@@ -71,3 +71,7 @@ Recorded before the affected outcomes were looked at.
 3. LLM study: 120 events per period instead of 200, and shorter free-text fields. The local model writes about 11
    tokens per second, so the original size needed over four hours. Decided before any LLM output was joined to a price.
 4. `cryptobriefing.com` stopped answering after 1,000 posts and was dropped entirely.
+5. The first attempt at the holdout's event samples ran out of memory and wrote no result; it was rerun unchanged.
+6. The quantitative member of the LLM study is the NumPy softmax model on market inputs, trained up to each period's
+   start, because it is the one the shadow engine uses. Buys are counted at a stated or estimated P(up) of at least 50%.
+   The scoring code was committed before any LLM answer was joined to a price.

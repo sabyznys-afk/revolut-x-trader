@@ -1,11 +1,14 @@
 import argparse
 import json
+import sqlite3
 import sys
 import time
 from pathlib import Path
 
+import httpx
+
 from revolut_x_trader.browser.bridge import AntigravityNativeBrowserAdapter, JobStateError
-from revolut_x_trader.config import load_config
+from revolut_x_trader.config import AppConfig, load_config
 from revolut_x_trader.engine.dual_paper import DualPaperEngine
 from revolut_x_trader.engine.orchestrator import TradingOrchestrator
 from revolut_x_trader.engine.session_runner import SevenDayPaperSessionRunner
@@ -27,6 +30,7 @@ from revolut_x_trader.logging_setup import setup_logging
 from revolut_x_trader.market.data_feed import MarketDataFeed
 from revolut_x_trader.engine.preflight import preflight
 from revolut_x_trader.evaluation.replay import run_account_backtests
+from revolut_x_trader.prediction import shadow
 from revolut_x_trader.research.expectations import ExpectationStore
 from revolut_x_trader.research.market_data import current_observations, import_observations
 from revolut_x_trader.research.social_x import XConnector
@@ -34,6 +38,41 @@ from revolut_x_trader.research.universe import Universe
 from revolut_x_trader.research.service import ResearchService, research_status, source_health
 from revolut_x_trader.risk.guardrails import RiskManager
 from revolut_x_trader.storage.db import Database
+
+
+def run_ai_shadow(config: AppConfig, args: argparse.Namespace) -> int:
+    source = config.resolve_path(args.source_db or config.storage.database_path)
+    if not source.exists():
+        print(json.dumps({"error": "The experiment database does not exist; nothing to shadow."}))
+        return 1
+    model = Path(args.model) if args.model else Path(shadow.__file__).with_name("shadow_model_v1.json")
+    stop_file = config.resolve_path(config.storage.emergency_stop_file)
+    engine = shadow.ShadowEngine(config, model, config.resolve_path(args.shadow_db), source)
+    try:
+        if args.action == "verify":
+            intact = engine.verify_chain()
+            print(json.dumps({"record_intact": intact}))
+            return 0 if intact else 1
+        if args.action == "report":
+            print(json.dumps(engine.report(), indent=2, ensure_ascii=False))
+            return 0
+        while True:
+            failed = False
+            if stop_file.exists() or shadow.emergency_stopped(source):
+                print(json.dumps({"skipped": "EMERGENCY STOP is active"}))
+            else:
+                try:
+                    panel, missing = engine.panel_source()
+                    resolved = engine.resolve(panel)
+                    print(json.dumps({"resolved": resolved, **engine.predict(panel, missing, shadow.committee_opinion if args.llm else None)}), flush=True)
+                except (httpx.HTTPError, RuntimeError, ValueError, sqlite3.OperationalError) as exc:
+                    failed = True
+                    print(json.dumps({"error": f"{type(exc).__name__}: {exc}"}), flush=True)
+            if args.interval <= 0:
+                return 1 if failed else 0
+            time.sleep(max(300, args.interval))
+    finally:
+        engine.close()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -104,6 +143,13 @@ def main(argv: list[str] | None = None) -> int:
     p_ef.add_argument("--source-db", default=None, help="Read-only SQLite archive to inspect (defaults to configured DB)")
     p_ef.add_argument("--out-dir", default=None, help="Report output directory (defaults to dual_paper.reports_dir)")
     p_ef.add_argument("--quote", choices=["EUR", "USD"], default="EUR")
+    p_ai = sub.add_parser("ai-shadow", help="PAPER_AI_HYBRID_V1 in shadow mode: predictions only, never an order")
+    p_ai.add_argument("action", choices=["run", "report", "verify"])
+    p_ai.add_argument("--source-db", default=None, help="Experiment database to read, strictly read-only (defaults to configured DB)")
+    p_ai.add_argument("--shadow-db", default="data/ai_research/shadow.db", help="Separate database for shadow predictions")
+    p_ai.add_argument("--model", default=None, help="Model file (defaults to the bundled one)")
+    p_ai.add_argument("--llm", action="store_true", help="Also record the local Gemma committee's opinion (never used in a decision)")
+    p_ai.add_argument("--interval", type=int, default=0, help="Repeat every N seconds (minimum 300); 0 runs once")
     p_bt = sub.add_parser("dual-paper-backtest", help="Replay recorded theses separately for PAPER_LARGE and PAPER_SMALL")
     p_bt.add_argument("--quote", choices=["EUR", "USD"], default="EUR")
     p_bt.add_argument("--hold-hours", type=int, default=72)
@@ -134,6 +180,8 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     config = load_config(args.config)
     setup_logging(config)
+    if args.command == "ai-shadow":  # before Database(), which would open the experiment's database for writing
+        return run_ai_shadow(config, args)
     db = Database(config.resolve_path(config.storage.database_path))
     orch = TradingOrchestrator(config, db)
     adapter = AntigravityNativeBrowserAdapter(config, db)
