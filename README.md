@@ -1,6 +1,23 @@
-# Revolut X Autonomous Macro & Geopolitical Event Trader (`PAPER_NEWS_MACRO_V1`)
+# Revolut X Trader
 
-An AI-driven **macroeconomic, geopolitical, and global-events** trading intelligence system that observes and operates **directly through the Revolut X web interface** (`https://exchange.revolut.com`) inside **Google Antigravity's native built-in browser** (`webview_browser`) — with zero exchange execution APIs, zero separate browser instances, and strict fail-closed capital protections.
+Two separate applications for the crypto exchange Revolut X. Both trade on paper, and neither has shown that it can earn money.
+
+| | Algorithmic platform | Browser experiment `PAPER_NEWS_MACRO_V1` |
+|---|---|---|
+| Decides by | fixed, tested rules | news and a local language model |
+| Reaches Revolut X by | the official REST API | the website, in Antigravity's built-in browser |
+| Real orders | possible, locked by default | locked |
+| Start | `python -m revolut_x_trader.trading run` | `python run_bot.py dual-paper-daemon` |
+| Read | [docs/PLATFORM.md](docs/PLATFORM.md) | the rest of this page |
+
+**What the strategy research found:** [docs/STRATEGY_RESEARCH_RESULTS.md](docs/STRATEGY_RESEARCH_RESULTS.md), by the rules fixed beforehand in
+[docs/STRATEGY_RESEARCH_PROTOCOL.md](docs/STRATEGY_RESEARCH_PROTOCOL.md).
+
+---
+
+# Browser experiment: Macro & Geopolitical Event Trader (`PAPER_NEWS_MACRO_V1`)
+
+An AI-driven **macroeconomic, geopolitical, and global-events** trading intelligence system that observes and operates **directly through the Revolut X web interface** (`https://exchange.revolut.com`) inside **Google Antigravity's native built-in browser** (`webview_browser`) — with no exchange API in this part, no separate browser instances, and strict fail-closed capital protections.
 
 ## Strategic Hierarchy (`PAPER_NEWS_MACRO_V1`)
 

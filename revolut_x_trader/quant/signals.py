@@ -45,9 +45,8 @@ def rolling_mean(x: np.ndarray, n: int) -> np.ndarray:
 def rolling_std(x: np.ndarray, n: int) -> np.ndarray:
     """Sample standard deviation. Centred first, because a running sum of squares of large numbers loses digits."""
     _need(n - 1)
-    with np.errstate(invalid="ignore"):
-        centre = np.nanmean(np.where(np.isfinite(x), x, np.nan), axis=0) if len(x) and np.isfinite(x).any() else 0.0
-    y = x - np.nan_to_num(centre)
+    known = np.isfinite(x)
+    y = x - np.where(known, x, 0.0).sum(axis=0) / np.maximum(known.sum(axis=0), 1)
     mean = rolling_mean(y, n)
     return np.sqrt(np.maximum(rolling_sum(y * y, n) / n - mean * mean, 0.0) * n / (n - 1))
 

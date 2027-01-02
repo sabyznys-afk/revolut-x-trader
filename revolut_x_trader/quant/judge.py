@@ -22,6 +22,7 @@ from revolut_x_trader.quant.bars import Bars, load_bars
 from revolut_x_trader.quant.costs import CostModel
 from revolut_x_trader.quant.data import liquid_universe
 from revolut_x_trader.quant.search import GRID, PANIC, UNIVERSE, attempt
+from revolut_x_trader.trading.risk import RiskLimits
 
 PER_FAMILY = 3
 
@@ -56,6 +57,27 @@ def _validate(job: tuple[str, str, str, dict[str, Any]]) -> dict[str, Any]:
     bars = load_bars(Path(data))
     bars = bars.between(int(bars.time[0]), trials.STAGES["validation"][1])
     return trials.evaluate(Path(register), family, getattr(strategies, family), params, bars, liquid_universe(bars, 30 if family in PANIC else UNIVERSE), CostModel(), "validation", market="BTC")
+
+
+def as_traded(bars: Bars, weights: np.ndarray, limits: RiskLimits, stop_days: float = 3.0) -> tuple[np.ndarray, np.ndarray]:
+    """(weights, stops) after the limits of the trading platform: what remains of a strategy when it is traded that carefully.
+
+    A purchase may lose `risk_per_trade` of equity if its stop is hit, so a wide stop means a small position. The stop stays where it was
+    when the position was opened.
+    """
+    wide = np.clip(stop_days * np.nan_to_num(sg.rolling_std(sg.log_returns(bars.close), 30), nan=0.1), 0.03, 0.30)
+    most = np.minimum(float(limits.risk_per_trade) / wide, float(limits.max_per_coin))
+    out, stops = np.zeros(weights.shape), np.full(weights.shape, np.nan)
+    wanted, share, level = np.zeros(weights.shape[1]), np.zeros(weights.shape[1]), np.full(weights.shape[1], np.nan)
+    for t in range(len(out)):
+        wanted = np.where(np.isfinite(weights[t]), weights[t], wanted)
+        share = np.where(wanted > 0, np.minimum(share, wanted), 0.0)
+        for k in np.argsort(-wanted, kind="stable"):
+            if wanted[k] > 0 and share[k] == 0 and (share > 0).sum() < limits.max_positions and np.isfinite(bars.close[t, k]):
+                share[k] = max(0.0, min(wanted[k], most[t, k], float(limits.max_invested) - share.sum()))
+                level[k] = bars.close[t, k] * (1 - wide[t, k])
+        out[t], stops[t] = share, np.where(share > 0, level, np.nan)
+    return out, stops
 
 
 def verdict(r: dict[str, Any], basket_sharpe: float, deflated: float, overfit: float, around: float) -> dict[str, bool]:

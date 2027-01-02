@@ -3,8 +3,12 @@
 from copy import deepcopy
 from typing import Any
 
+import numpy as np
+
 from revolut_x_trader.quant import judge
+from revolut_x_trader.quant.bars import DAY_MS, Bars
 from revolut_x_trader.quant.search import variants
+from revolut_x_trader.trading.risk import RiskLimits
 
 
 def record(family: str, params: dict[str, Any], sharpe: float) -> dict[str, Any]:
@@ -33,3 +37,16 @@ def test_every_requirement_can_fail_on_its_own() -> None:
         assert list(judge.verdict(bad, 0.5, 0.96, 0.1, 0.8).values()).count(False) == 1, name
     for numbers in ((1.6, 0.96, 0.1, 0.8), (0.5, 0.94, 0.1, 0.8), (0.5, 0.96, 0.21, 0.8), (0.5, 0.96, 0.1, 0.59)):
         assert list(judge.verdict(good, *numbers).values()).count(False) == 1
+
+
+def test_the_platform_limits_hold_on_every_day() -> None:
+    rng = np.random.default_rng(2)
+    c = 100 * np.exp(np.cumsum(rng.normal(0, 0.03, (300, 6)), axis=0))
+    bars = Bars(tuple("ABCDEF"), np.arange(300) * DAY_MS, DAY_MS, c, c * 1.01, c * 0.99, c, c * 0 + 1e7)
+    wish = np.where(rng.random(c.shape) < 0.5, 0.5, 0.0)
+    limits = RiskLimits.model_validate({})
+    w, stops = judge.as_traded(bars, wish, limits)
+    assert w.max() <= 0.2 and w.sum(axis=1).max() <= 0.7 + 1e-9 and (w > 0).sum(axis=1).max() == 3
+    opened = (w[1:] > 0) & (w[:-1] == 0)
+    at_risk = (w * (1 - stops / c))[1:][opened]
+    assert at_risk.max() <= 0.005 + 1e-9 and not (w > wish + 1e-9).any() and np.isfinite(stops[w > 0]).all()
