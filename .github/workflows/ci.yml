@@ -24,7 +24,7 @@ jobs:
       - name: Install dependencies and quality tools
         run: |
           python -m pip install --upgrade pip
-          pip install fastapi uvicorn pydantic httpx aiohttp lxml numpy pyyaml jinja2 pytest mypy ruff
+          pip install fastapi uvicorn pydantic httpx aiohttp lxml numpy pyyaml jinja2 cryptography pytest mypy ruff
 
       - name: Python syntax & bytecode compilation
         run: python -m compileall -q revolut_x_trader tests

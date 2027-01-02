@@ -62,4 +62,7 @@ losing money. A finalist is rejected if it loses money after costs or does not b
 
 ## Changes
 
-None so far.
+- 2027-01-02, before any validation result existed. Clarifications, no change of a threshold: the three variants per family are
+  those with the best median Sharpe ratio of themselves and their direct neighbours in the parameter grid, not the best single
+  results. Requirements 4 and 7 are measured on development data, because measuring neighbours on validation data would use up
+  more of it. The code is `revolut_x_trader/quant/judge.py`.

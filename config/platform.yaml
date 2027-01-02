@@ -1,0 +1,21 @@
+# Algorithmic trading platform. Separate from the browser experiment in trading_config.yaml.
+mode: PAPER                 # PAPER or LIVE. LIVE stays locked until every condition in docs/PLATFORM.md is met.
+currency: EUR
+state_folder: data/platform
+start_capital: 10000        # PAPER: simulated money. LIVE: the part of your account the program may regard as its own.
+coins: [BTC, ETH, SOL, XRP, DOGE, ADA, LINK, NEAR]
+strategy:
+  name: timing
+  params: {}
+  validated: false          # set by the research report, see docs/STRATEGY_RESEARCH_RESULTS.md
+stop_days: 3.0              # distance of the protective stop, in daily standard deviations
+cycle_seconds: 60
+limits:                     # shares of the capital; the defaults are the conservative ones
+  risk_per_trade: 0.005
+  max_per_coin: 0.20
+  max_invested: 0.70
+  max_positions: 3
+  max_daily_loss: 0.02
+  max_drawdown: 0.10
+  max_order_value: null     # LIVE needs a number here, chosen by the owner
+  max_capital: null         # LIVE needs a number here, chosen by the owner

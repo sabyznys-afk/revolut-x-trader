@@ -15,3 +15,7 @@ data/*.lock
 logs/*.log
 logs/*.jsonl
 .env
+
+# Trading platform: books, simulated account, locks, live activation
+data/platform/
+*.pem
