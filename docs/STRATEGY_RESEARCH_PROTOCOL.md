@@ -66,3 +66,12 @@ losing money. A finalist is rejected if it loses money after costs or does not b
   those with the best median Sharpe ratio of themselves and their direct neighbours in the parameter grid, not the best single
   results. Requirements 4 and 7 are measured on development data, because measuring neighbours on validation data would use up
   more of it. The code is `revolut_x_trader/quant/judge.py`.
+- 2027-01-02, after round one (396 attempts, 30 candidates on validation, none qualified) and before any result of round two.
+  Round two adds two families; every attempt counts towards requirement 3 together with round one, and no threshold changes.
+  - `panic`, on hourly bars: buy one of the 30 most traded coins after a fall that is several times larger than usual for that coin,
+    hold it for a fixed time. 36 variants (`PANIC` in `quant/search.py`). The idea comes from the family `dip`, which won 37 of 41
+    trades in round one but made far too few of them to prove anything. **That includes its validation trades, so validation is no
+    longer untouched for `panic`.** A pass there would be weaker evidence than in round one, and only 2026 and paper trading would
+    be clean.
+  - `blend`, on daily bars: equal parts of the first-ranked variant of several families. Two variants: all ten families, and the
+    families whose median alpha t-value on development data is above 1. Validation results play no part in the choice of members.

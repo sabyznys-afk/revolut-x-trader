@@ -6,6 +6,8 @@ Row t uses only bars up to and including t. NaN means "leave as it is". The back
 
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
 
 from revolut_x_trader.quant import signals as sg
@@ -148,3 +150,35 @@ def learned(bars: Bars, tradable: np.ndarray, ahead: int = 7, coins: int = 30, h
             score[t] = x[t] @ beta
     chosen = (np.nan_to_num(sg.rank(score, allowed), nan=np.inf) < hold) & (np.nan_to_num(score) > 0) & _market_up(bars, market)
     return sg.every(_sized(chosen.astype(float), _vol(bars, 30), 0.5, 1.0 / hold, hold ** 0.5), bars.time, bars.step_ms, ahead)
+
+
+def panic(bars: Bars, tradable: np.ndarray, fall_hours: int = 24, sigmas: float = 4.0, hold_hours: int = 72, trend_days: int = 0, coins: int = 30,
+          hold: int = 5) -> np.ndarray:
+    """Hourly bars: buys a coin after a fall `sigmas` times larger than usual for it, sells `hold_hours` after the last such fall."""
+    per_day = DAY_MS // bars.step_ms
+    steps = [max(1, h * per_day // 24) for h in (fall_hours, hold_hours)]
+    turnover = sg.rolling_mean(np.nan_to_num(bars.volume), 30 * per_day)
+    allowed = np.nan_to_num(sg.rank(turnover, tradable), nan=np.inf) < coins
+    r = sg.log_returns(bars.close)
+    usual = sg.lag(sg.rolling_std(r, 30 * per_day), steps[0]) * np.sqrt(steps[0])  # measured before the fall began
+    with np.errstate(divide="ignore", invalid="ignore"):
+        fell = np.nan_to_num(np.log(bars.close / sg.lag(bars.close, steps[0])) / usual) < -sigmas
+    if trend_days:  # the coin was in an uptrend before it fell
+        fell &= np.nan_to_num(sg.lag(bars.close, steps[0]) > sg.lag(sg.rolling_mean(bars.close, trend_days * per_day), steps[0])).astype(bool)
+    since = np.full(bars.close.shape[1], np.inf)
+    on = np.zeros(bars.close.shape)
+    for t in range(len(on)):
+        since = np.where(fell[t] & allowed[t], 0, since + 1)
+        on[t] = (since < steps[1]) & tradable[t]
+    return sg.cap(on / hold, per_coin=1.0 / hold)
+
+
+def blend(bars: Bars, tradable: np.ndarray, members: list[list[Any]]) -> np.ndarray:
+    """Equal parts of several strategies, each given as [name, parameters]."""
+    total = np.zeros(bars.close.shape)
+    for name, params in members:
+        w = np.asarray(globals()[name](bars, tradable, **params), dtype=float).copy()
+        w[0] = np.nan_to_num(w[0])
+        kept = np.maximum.accumulate(np.where(np.isfinite(w), np.arange(len(w))[:, None], 0), axis=0)
+        total += np.take_along_axis(w, kept, axis=0) / len(members)
+    return sg.cap(total * tradable)
