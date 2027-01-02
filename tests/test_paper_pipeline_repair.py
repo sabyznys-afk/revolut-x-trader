@@ -73,6 +73,8 @@ def test_a_second_login_refusal_or_a_real_login_page_fails_the_job(tmp_path):
     ("Worker claimed the job but delivered no result within the lease.", "WORKER_SILENT"),
     ("Script timeout after 30000 ms", "SCRIPT_TIMEOUT"),
     ("No valid observation for: BTC-EUR (Browser snapshot is stale (219.5s > 120s max).)", "DELIVERED_TOO_LATE"),
+    ("Log in button visible, login required", "LOGIN_BUTTON_SEEN"),
+    ("Redirected to login page", "HUMAN_ACTION_NEEDED"),
     ("A CAPTCHA appeared", "HUMAN_ACTION_NEEDED"),
     (None, "OTHER"),
 ])

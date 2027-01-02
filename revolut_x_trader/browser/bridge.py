@@ -1,4 +1,5 @@
 import json
+import re
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -104,7 +105,7 @@ def classify_failure(error: Optional[str]) -> str:
         return "HUMAN_ACTION_NEEDED"
     if "webview_browser" in low and any(w in low for w in ("unavailable", "not available", "missing")):
         return "WORKER_HAS_NO_BROWSER_TOOL"
-    if any(w in low for w in ("unauthenticated", "not authenticated", "not logged in", "log in visible", "log in and sign up")):
+    if "authenticated" in low or re.search(r"\b(log|sign)[ -]?(in|up)\b|\blogged in\b", low):  # an agent words this differently each time
         return "LOGIN_BUTTON_SEEN"
     if "no browser worker claimed" in low:
         return "NO_WORKER"
