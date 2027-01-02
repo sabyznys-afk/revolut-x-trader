@@ -245,8 +245,8 @@ class RevolutXClient:
             theirs = parsedate_to_datetime(response.headers["Date"]).timestamp() + 0.5  # the header has whole seconds
         except (KeyError, ValueError, TypeError):
             return
-        self.clock_offset_ms = round((theirs - ours) * 1000)
-        if abs(self.clock_offset_ms) > CLOCK_WARNING_MS:
+        before, self.clock_offset_ms = self.clock_offset_ms, round((theirs - ours) * 1000)
+        if abs(self.clock_offset_ms) > CLOCK_WARNING_MS and (before is None or abs(self.clock_offset_ms - before) > CLOCK_WARNING_MS):  # once, not every minute
             log.warning("This computer's clock differs from the exchange by %d ms", self.clock_offset_ms)
 
     def _message(self, response: httpx.Response) -> str:

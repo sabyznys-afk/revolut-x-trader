@@ -62,3 +62,21 @@ def test_the_final_year_stays_sealed_under_any_file_name(tmp_path: Path) -> None
     with pytest.raises(data.SealedError):
         data.load(tmp_path / "harmless.npz")
     assert len(data.load(tmp_path / "harmless.npz", unseal=True)) == 10 and len(data.load(tmp_path / "old.npz")) == 5
+
+
+def test_collecting_leaves_out_pegged_and_empty_coins_and_never_asks_for_the_final_year(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    ends = []
+
+    def klines(_: object, pair: str, interval: str, start: int, end: int) -> np.ndarray:
+        ends.append(end)
+        step = data.STEPS[interval]
+        time = np.arange(end - 200 * data.DAY_MS, end, step, dtype=float)
+        return np.column_stack([time, *[np.full(len(time), 10.0)] * 4, np.full(len(time), 1e6)]) if pair != "NEWUSDT" else np.empty((0, 6))
+
+    monkeypatch.setattr(data, "list_pairs", lambda _: ["BTC", "ETH", "NEW", "USDC"])
+    monkeypatch.setattr(data, "fetch_klines", klines)
+    data.collect(None, tmp_path)  # type: ignore[arg-type]
+    for name, step in (("daily", data.DAY_MS), ("hourly", data.HOUR_MS)):
+        bars = data.load(tmp_path / f"{name}.npz")
+        assert bars.symbols == ("BTC", "ETH") and bars.step_ms == step and bars.time[-1] == data.SEAL_MS - step
+    assert set(ends) == {data.SEAL_MS}

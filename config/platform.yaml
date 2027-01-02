@@ -5,9 +5,9 @@ state_folder: data/platform
 start_capital: 10000        # PAPER: simulated money. LIVE: the part of your account the program may regard as its own.
 coins: [BTC, ETH, SOL, XRP, DOGE, ADA, LINK, NEAR]
 strategy:
-  name: timing
-  params: {}
-  validated: false          # set by the research report, see docs/STRATEGY_RESEARCH_RESULTS.md
+  name: dip                 # trades rarely: weeks or months without an order are normal
+  params: {n: 5, below: 10, trend_days: 200, coins: 10}
+  validated: false          # no strategy has passed the research, see docs/STRATEGY_RESEARCH_RESULTS.md
 stop_days: 3.0              # distance of the protective stop, in daily standard deviations
 cycle_seconds: 60
 limits:                     # shares of the capital; the defaults are the conservative ones

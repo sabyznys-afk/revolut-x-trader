@@ -1,15 +1,17 @@
 """Historical bars for research: download, clean, check.
 
-    python -m revolut_x_trader.quant.data collect|check|report <folder>
+    python -m revolut_x_trader.quant.data <folder>
 
-Raw answers are cached per coin in `<folder>/raw`, so an interrupted collection continues where it stopped. Everything from
-2026 on is the final test period: it lives in `<folder>/sealed` and `load` refuses it without `unseal=True`.
+writes `daily.npz` (every coin) and `hourly.npz` (coins that were ever among the 30 most traded). Raw answers are cached per coin in
+`<folder>/raw`, so an interrupted collection continues where it stopped. Everything from 2026 on is the final test period: it is not
+downloaded, and `load` refuses a file that contains it without `unseal=True`.
 """
 
 from __future__ import annotations
 
 import os
 import re
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -195,3 +197,23 @@ def build(raw: Path, interval: str, tickers: Iterable[str]) -> tuple[Bars, dict[
         lives.update(split_lives(ticker, rows, step))
     start = int(min(rows[0, 0] for rows in lives.values())) // DAY_MS * DAY_MS
     return assemble(lives, step, start, SEAL_MS), found
+
+
+def collect(client: httpx.Client, folder: Path) -> None:
+    raw, pairs = folder / "raw", list_pairs(client)
+    coins = [c for c in pairs if not excluded(c, pairs)]
+    for interval, name in (("1d", "daily.npz"), ("1h", "hourly.npz")):
+        download(client, raw, coins, interval, START_MS, SEAL_MS)
+        traded = [c for c in coins if len(read_raw(raw, interval, c))]
+        bars, cleaned = build(raw, interval, traded)
+        bars.save(folder / name)
+        total = {key: sum(found[key] for found in cleaned.values()) for key in next(iter(cleaned.values()))}
+        print(name, bars.close.shape, total, flush=True)
+        if interval == "1d":
+            ever = np.flatnonzero(liquid_universe(bars, 30).any(axis=0))
+            coins = sorted({bars.symbols[k].split("#")[0] for k in ever} | {"BTC"})
+
+
+if __name__ == "__main__":
+    with httpx.Client(timeout=30) as web:
+        collect(web, Path(sys.argv[1]))

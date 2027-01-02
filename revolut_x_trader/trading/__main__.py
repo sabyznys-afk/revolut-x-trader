@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import logging
 import sys
@@ -86,6 +87,8 @@ def main() -> int:
     parser.add_argument("--port", type=int, default=8790)
     parser.add_argument("--accept-drawdown", action="store_true", help="release only: measure the fall from the highest value from now on")
     o = parser.parse_args()
+    if isinstance(sys.stdout, io.TextIOWrapper):
+        sys.stdout.reconfigure(line_buffering=True)  # progress must be visible at once, also in a log file
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
     try:

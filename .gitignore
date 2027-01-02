@@ -19,3 +19,6 @@ logs/*.jsonl
 # Trading platform: books, simulated account, locks, live activation
 data/platform/
 *.pem
+
+# Price files and results of the strategy research
+data/research/

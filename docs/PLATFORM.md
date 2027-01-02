@@ -33,7 +33,8 @@ Paper trading needs no account and no key. Further commands: `once`, `status`, `
 
 Once a day, two minutes after midnight UTC, the strategy reads the finished daily candles and says which share of the capital each coin
 should have. The loop then compares that with what it holds, sells first, buys second, and puts a stop order at the exchange under every
-holding. In between it checks every minute for fills, missing stops and differences between its books and the account.
+holding. In between it checks every minute for fills, missing stops and differences between its books and the account. If the price is
+already below the planned stop, it sells at the market. After a stop was hit, that coin is not bought again for five days.
 
 | Part | Job |
 |---|---|
@@ -66,14 +67,16 @@ than in an unlimited backtest, and so are losses.
 
 ## Emergency stop
 
-Any of these blocks every new order at once:
+Any of these blocks every purchase and every sale by the strategy at once:
 
 - the red button in the terminal
 - `python -m revolut_x_trader.trading stop`, or without the rest of the program
   `python -m revolut_x_trader.trading.killswitch engage --folder data/platform/paper`
 - creating a file named `TRADING_STOP` in that folder
 
-Stops that already wait at the exchange stay there. To also sell everything, use `sell-all`. Only `release` ends the stop. If it was
+Protective stops stay at the exchange, and a missing one is still placed while the program runs. To also sell everything, use
+`sell-all`: it engages the emergency stop, lets a running loop do the selling or does it itself, and repeats until nothing is left. It
+works even if the live activation has expired. Only `release` ends the stop. If it was
 the largest allowed fall that engaged it, use `release --accept-drawdown`; otherwise it engages again in the next cycle.
 
 ## Connecting a Revolut X account
@@ -111,10 +114,11 @@ been sent, so the first one should be tiny.**
 
 | You see | Meaning | What to do |
 |---|---|---|
-| An order that stays in state `submitting` or `unknown` | The answer to an order got lost. The pair is blocked, nothing is sent again. | Usually resolves itself in the next cycles. Otherwise look at the order in Revolut X. |
+| An order that stays in state `submitting` | The answer to an order got lost. The pair is blocked, nothing is sent again. | Usually resolves itself in the next cycles. Otherwise look at the order in Revolut X. |
 | `another runner is already working` | A second copy was started. | Use the first one. |
 | `live trading is locked: ...` | A condition above is missing. | The message names it. |
 | Terminal: "The trading loop is not running" | No cycle for five minutes. | Start `run` again. It continues from its books. |
+| `the last daily candle is missing` | The exchange has not finished it yet. | Nothing for the first hour. After that the coin is left as it is that day. |
 | `PROBLEM balance ...` | Books and account differ, for example after a manual trade. | Nothing is corrected by guessing. Compare with your account. |
 | Terminal: "not covered" | A holding has no complete stop order. | The next cycle places it. If it stays, check the connection. |
 
