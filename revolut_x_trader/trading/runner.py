@@ -182,6 +182,9 @@ class Runner:
                 order = self._buy(symbol, gap, equity, float(wanted[symbol.split("-")[0]]["stop_distance"]), now, prices, f"wanted share {share:.3f}")
             if order is not None and order.filled > 0:
                 self.store.set(prefix + ":done", "1")
+                prices.update(self.prices())  # the next order needs the value of the new holding
+                if gap > 0:
+                    self.desk.protect(symbol, self.desk.now(), prices)
 
     def _buy(self, symbol: str, value: Decimal, equity: Decimal, stop_distance: float, now: int, prices: dict[str, Decimal], reason: str) -> Any:
         rules, book = self.market.rules(symbol), self.market.book(symbol)

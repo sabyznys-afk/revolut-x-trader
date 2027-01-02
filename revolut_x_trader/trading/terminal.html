@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Trading terminal</title>
+<style>
+:root{--bg:#f4f4f3;--surface:#fff;--ink:#191919;--soft:#666;--line:#e7e7e7;--series:#257de0;--up:#006c10;--down:#b3282a;--bad:#dc3c3d;--warn:#fbb315;color-scheme:light dark}
+@media(prefers-color-scheme:dark){:root{--bg:#111;--surface:#191919;--ink:#efefef;--soft:#9c9c9c;--line:#303030;--series:#338ced;--up:#53c556;--down:#ef7273}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.45 system-ui,"Segoe UI",sans-serif}
+header{display:flex;flex-wrap:wrap;gap:8px 20px;align-items:center;padding:12px 20px;background:var(--surface);border-bottom:1px solid var(--line)}
+h1{font-size:16px;margin:0}h2{font-size:13px;margin:0 0 10px;font-weight:600}
+.tag{padding:2px 9px;border-radius:4px;font-weight:600;border:1px solid var(--line)}.tag.live{background:var(--bad);color:#fff}.tag.paper{border-color:var(--series)}
+#stop{margin-left:auto;background:var(--bad);color:#fff;border:0;border-radius:6px;padding:9px 16px;font:600 14px inherit;cursor:pointer}#stop:disabled{opacity:.55;cursor:default}
+button:focus-visible{outline:3px solid var(--series);outline-offset:2px}
+main{max-width:1400px;margin:0 auto;padding:16px 20px;display:grid;gap:14px;grid-template-columns:repeat(12,minmax(0,1fr))}
+section{background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:14px;grid-column:span 6;min-width:0;overflow-x:auto}.wide{grid-column:span 12}.main{grid-column:span 8}.side{grid-column:span 4}
+@media(max-width:900px){section,.main,.side{grid-column:span 12}}
+#alerts:empty{display:none}#alerts{grid-column:span 12;display:grid;gap:8px}.alert{padding:9px 12px;border-left:4px solid var(--warn);background:var(--surface)}.alert.bad{border-color:var(--bad)}
+.figures{display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:14px}.figures dt{color:var(--soft);font-size:12px}.figures dd{margin:2px 0 0;font-size:19px;font-weight:600}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}th{color:var(--soft);font-weight:500;text-align:left;font-size:12px}td,th{padding:5px 10px 5px 0;border-bottom:1px solid var(--line);vertical-align:top}.n{text-align:right}
+.up{color:var(--up)}.down{color:var(--down)}.soft{color:var(--soft)}svg{display:block;width:100%;height:240px}svg text{fill:var(--soft);font-size:11px}#tip{min-height:20px;color:var(--soft)}
+.stale main{opacity:.5}
+</style></head><body>
+<header><h1>Trading terminal</h1><span id="mode" class="tag">…</span><span id="strategy"></span><span id="api" class="soft"></span><span id="clock" class="soft"></span><button id="stop">Emergency stop</button></header>
+<main><div id="alerts" role="status"></div>
+<section class="wide"><dl class="figures" id="figures"></dl></section>
+<section class="main"><h2 id="curvename">Account value</h2><svg id="curve" role="img" aria-label="Account value over time"></svg><div id="tip"></div></section>
+<section class="side"><h2>Risk limits</h2><table id="limits"></table></section>
+<section class="wide"><h2>Open positions</h2><table id="positions"></table></section>
+<section><h2>Active orders</h2><table id="orders"></table></section><section><h2>Latest signals</h2><table id="signals"></table></section>
+<section class="wide"><h2>Closed trades</h2><table id="trades"></table></section>
+<section class="wide"><h2>Decisions of the risk gate</h2><table id="decisions"></table></section></main>
+<script>
+const $=id=>document.getElementById(id),SVG="http://www.w3.org/2000/svg";let S=null,got=0;
+const el=(tag,text,cls)=>{const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e};
+const time=t=>t?new Date(t).toLocaleString([], {dateStyle:"short",timeStyle:"short"}):"–";
+const money=(x,sign)=>x==null?"unknown":x.toLocaleString([], {style:"currency",currency:S.currency,signDisplay:sign?"exceptZero":"auto"});
+const num=x=>x==null?"–":Number(x).toLocaleString([], {maximumSignificantDigits:7});const pct=x=>x==null?"–":(100*x).toFixed(2)+"\u00a0%";const tone=x=>x>0?"up":x<0?"down":"";
+function table(id,head,rows,empty){const t=$(id);t.replaceChildren();if(!rows.length){const r=el("tr");r.append(el("td",empty,"soft"));t.append(r);return}
+ if(head){const h=el("tr");head.forEach(x=>h.append(el("th",x.replace("#",""),x[0]==="#"?"n":"")));t.append(h)}
+ rows.forEach(row=>{const r=el("tr");row.forEach((c,i)=>{const [v,cls]=Array.isArray(c)?c:[c,""];r.append(el("td",v,((head&&head[i][0]==="#"?"n ":"")+(cls||"")).trim()))});t.append(r)})}
+function draw(c){const g=$("curve");g.replaceChildren();if(c.length<2){$("tip").textContent="The curve appears after two measurements.";return}
+ const W=Math.max(g.clientWidth,300),R=W-8;const t0=c[0][0],t1=c.at(-1)[0],v=c.map(p=>p[1]).concat(S.start_capital);let lo=Math.min(...v),hi=Math.max(...v);const pad=Math.max((hi-lo)*.08,hi*.001);lo-=pad;hi+=pad;
+ const X=t=>70+(t-t0)/Math.max(t1-t0,1)*(R-70),Y=y=>220-(y-lo)/(hi-lo)*205,add=(n,a,txt)=>{const e=document.createElementNS(SVG,n);for(const k in a)e.setAttribute(k,a[k]);if(txt)e.textContent=txt;g.append(e);return e};
+ for(let i=0;i<=3;i++){const y=lo+(hi-lo)*i/3;add("line",{x1:70,x2:R,y1:Y(y),y2:Y(y),stroke:"var(--line)"});add("text",{x:0,y:Y(y)+4},y.toLocaleString([], {maximumFractionDigits:0}))}
+ add("line",{x1:70,x2:R,y1:Y(S.start_capital),y2:Y(S.start_capital),stroke:"var(--soft)","stroke-dasharray":"4 4"});
+ add("polyline",{points:c.map(p=>X(p[0])+","+Y(p[1])).join(" "),fill:"none",stroke:"var(--series)","stroke-width":2,"vector-effect":"non-scaling-stroke"});
+ add("text",{x:70,y:237},time(t0));add("text",{x:R,y:237,"text-anchor":"end"},time(t1));const cross=add("line",{y1:10,y2:220,stroke:"var(--soft)",visibility:"hidden"});
+ const rest=()=>{cross.setAttribute("visibility","hidden");$("tip").textContent="Dashed line: starting capital "+money(S.start_capital)};rest();g.onmouseleave=rest;
+ g.onmousemove=e=>{const b=g.getBoundingClientRect(),x=(e.clientX-b.left),p=c.reduce((a,q)=>Math.abs(X(q[0])-x)<Math.abs(X(a[0])-x)?q:a);cross.setAttribute("x1",X(p[0]));cross.setAttribute("x2",X(p[0]));cross.setAttribute("visibility","visible");$("tip").textContent=time(p[0])+": "+money(p[1])}}
+function show(){const m=$("mode");m.textContent=S.simulated?S.mode+" – simulated money":"LIVE – REAL MONEY";m.className="tag "+(S.simulated?"paper":"live");
+ $("strategy").textContent="Strategy "+S.strategy.name+(S.strategy.validated?" (validated)":" (unproven)");$("api").textContent="Revolut X: "+(S.api.ok?"connected":S.api.detail);
+ const a=[];if(S.stop.engaged)a.push([true,"Emergency stop is on: "+S.stop.reason]);if(!S.ready)a.push([false,"The trading loop has not run yet. Start it with: python -m revolut_x_trader.trading run"]);
+ const h=S.heartbeat;if(S.ready&&(!h||S.time_ms-h.time_ms>300000))a.push([true,"The trading loop is not running. Last cycle: "+time(h&&h.time_ms)]);(h&&h.problems||[]).forEach(p=>a.push([true,"Last cycle: "+p]));(S.issues||[]).forEach(i=>a.push([true,i.kind+" "+i.subject+": "+i.detail]));
+ $("alerts").replaceChildren(...a.map(([bad,t])=>el("div",(bad?"⚠ ":"ℹ ")+t,"alert"+(bad?" bad":""))));$("stop").disabled=S.stop.engaged;$("stop").textContent=S.stop.engaged?"Stopped":"Emergency stop";
+ const L=S.limits,f=S.ready?[["Account value",money(S.equity)],["Available cash",money(S.cash)],["Invested",money(S.invested)+(S.equity?" ("+pct(S.invested/S.equity)+")":"")],["Today",money(S.today,1),tone(S.today)],["Realised profit",money(S.realised,1),tone(S.realised)],["Unrealised profit",money(S.unrealised,1),tone(S.unrealised)],["Drawdown now / deepest",pct(S.drawdown)+" / "+pct(S.deepest)],["Winning trades",S.closed?S.won+" of "+S.closed:"none closed yet"]]:[];
+ $("figures").replaceChildren(...f.map(([n,v,c])=>{const d=el("div");d.append(el("dt",n+(S.simulated?" (simulated)":"")),el("dd",v,c));return d}));$("curvename").textContent="Account value"+(S.simulated?" (simulated)":"");draw(S.curve||[]);
+ table("limits",null,[["Risk per trade",pct(L.risk_per_trade)],["Per coin",pct(L.max_per_coin)],["Invested",pct(L.max_invested)],["Positions",L.max_positions],["Loss per day",pct(L.max_daily_loss)],["Drawdown, then full stop",pct(L.max_drawdown)],["Spread",L.max_spread_bps/100+" %"],["Live trading",S.live_locked.length?"locked: "+S.live_locked.join("; "):"unlocked"]],"");
+ table("positions",["Pair","#Quantity","#Bought at","#Price now","#Value","#Unrealised","#Stop","Stop at exchange"],(S.positions||[]).map(p=>[p.symbol,p.quantity,num(p.average),num(p.price),money(p.value),[money(p.unrealised,1),tone(p.unrealised)],num(p.stop),p.protected?"✓ covers all":["⚠ not covered","down"]]),"No open positions");
+ table("orders",["Changed","Pair","Order","#Filled","#Price","State"],(S.orders||[]).map(o=>[time(o.time_ms),o.symbol,o.side+" "+o.kind,o.filled+" / "+o.quantity,num(o.price),o.state]),"No active orders");
+ table("signals",["Coin","#Wanted share","#Close"],S.signals?Object.entries(S.signals.coins).map(([k,c])=>[k,c.share==null?"keep":pct(c.share),num(c.price)]):[],"No decision yet");
+ table("trades",["Closed","Pair","#Bought","#Sold","#Fees","#Result","#%","Reason"],(S.trades||[]).map(t=>[time(t.closed_ms),t.symbol,num(t.entry),num(t.exit),money(t.fees),[money(t.result,1),tone(t.result)],t.pct.toFixed(2),t.reason]),"No closed trades");
+ table("decisions",["Time","Pair","Order","Outcome","Why"],(S.decisions||[]).map(d=>[time(d.time_ms),d.symbol,d.side+" "+d.kind,d.accepted?"✓ approved":"✕ refused",[d.reason,...d.refusals].join("; ")]),"No decisions yet")}
+async function load(){try{const r=await fetch("/api/state",{signal:AbortSignal.timeout(20000)});if(!r.ok)throw Error(r.status);S=await r.json();got=Date.now();show()}catch(e){}tick();setTimeout(load,5000)}
+addEventListener("resize",()=>{if(S)draw(S.curve||[])});
+function tick(){const old=Date.now()-got>30000;document.body.classList.toggle("stale",old);$("clock").textContent=got?(old?"⚠ NO CONNECTION, values from ":"Updated ")+new Date(got).toLocaleTimeString():"Connecting…"}
+setInterval(tick,1000);$("stop").onclick=async()=>{const b=$("stop");b.disabled=true;b.textContent="Stopping…";try{const r=await fetch("/api/stop",{method:"POST",headers:{"X-Terminal":"1"}});if(!r.ok||!(await r.json()).engaged)throw 0;b.textContent="Stopped"}catch(e){b.disabled=false;b.textContent="STOP FAILED – press again";}};load();
+</script></body></html>
