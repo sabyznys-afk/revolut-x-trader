@@ -7,7 +7,13 @@ from pathlib import Path
 
 import httpx
 
-from revolut_x_trader.browser.bridge import AntigravityNativeBrowserAdapter, JobStateError
+from revolut_x_trader.browser.bridge import (
+    LOGIN_BUTTON_IS_NO_FAILURE,
+    OPEN_JOB_STATUSES,
+    AntigravityNativeBrowserAdapter,
+    JobStateError,
+)
+from revolut_x_trader.browser.worker_prompt import worker_prompt
 from revolut_x_trader.config import AppConfig, load_config
 from revolut_x_trader.engine.dual_paper import DualPaperEngine
 from revolut_x_trader.engine.orchestrator import TradingOrchestrator
@@ -34,11 +40,14 @@ from revolut_x_trader.prediction import claude_shadow, shadow
 from revolut_x_trader.prediction.claude import ClaudeProvider, ClaudeUnavailable, Ledger, blockers
 from revolut_x_trader.research.expectations import ExpectationStore
 from revolut_x_trader.research.market_data import current_observations, import_observations
+from revolut_x_trader.research.pipeline import pipeline_status, runner_alive
 from revolut_x_trader.research.social_x import XConnector
 from revolut_x_trader.research.universe import Universe
 from revolut_x_trader.research.service import ResearchService, research_status, source_health
 from revolut_x_trader.risk.guardrails import RiskManager
 from revolut_x_trader.storage.db import Database
+from revolut_x_trader.evaluation.testability import assess_events
+from revolut_x_trader.storage.order_repair import reconcile_paper_books
 
 
 def run_claude_shadow(config: AppConfig, args: argparse.Namespace) -> int:
@@ -149,6 +158,11 @@ def main(argv: list[str] | None = None) -> int:
     p_worker.add_argument("--worker-id", default=DEFAULT_WORKER_ID, help="Identifier of the native browser worker")
     p_worker.add_argument("--state", default="POLLING", choices=["IDLE", "POLLING", "EXECUTING", "ERROR", "STOPPED"])
 
+    p_worker.add_argument("--wait", type=int, default=0, help="next: wait up to N seconds for a job instead of returning at once")
+    sub.add_parser("worker-prompt", help="Print the text to paste into an Antigravity agent, with this installation's paths")
+    sub.add_parser("event-testability", help="Count which ingredients of a testable trading hypothesis the collected events have; changes nothing")
+    sub.add_parser("paper-reconcile", help="Check paper orders, trades, cash and positions against each other; changes nothing")
+
     p_dp_start = sub.add_parser("dual-paper-start", help="Create the PAPER_NEWS_MACRO_V1 session (archives any previous one)")
     p_dp_start.add_argument("--reset-accounts", action="store_true", help="Required if accounts hold history; it is archived first")
 
@@ -206,6 +220,10 @@ def main(argv: list[str] | None = None) -> int:
     p_resd = sub.add_parser("research-daemon", help="Collect continuously, independently of the trading loop")
     p_resd.add_argument("--interval", type=int, default=None, help="Seconds (default research.interval_seconds)")
     p_resd.add_argument("--max-passes", type=int, default=None)
+    p_resd.add_argument("--analyze", action="store_true", help="Also let the local reasoning model judge new verified events after each pass")
+    p_resa = sub.add_parser("research-analyze", help="Let the reasoning model judge waiting verified events now; never trades")
+    p_resa.add_argument("--max", type=int, default=None, help="At most this many events (default dual_paper.macro_engine.max_new_analyses_per_cycle)")
+    sub.add_parser("research-pipeline", help="Where research stops between stored item and paper decision, and why")
     sub.add_parser("research-status", help="Collector state, source health counts and stored data")
     sub.add_parser("research-sources", help="Every configured source with its health")
     p_exp_in = sub.add_parser("expectations-import", help="Record consensus/actual figures from a JSON list you sourced")
@@ -290,14 +308,29 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps(hb.model_dump(), indent=2))
             return 0
         if args.action == "next":
-            print(json.dumps(adapter.queue.claim_next(worker_id=args.worker_id) or {"job_id": None, "message": "No open job."}, indent=2))
+            deadline = time.monotonic() + max(0, min(args.wait, 300))
+            claimed = adapter.queue.claim_next(worker_id=args.worker_id)
+            while claimed is None and time.monotonic() < deadline:
+                time.sleep(2)
+                claimed = adapter.queue.claim_next(worker_id=args.worker_id)
+            if claimed is None:
+                message = "No open job."
+                if not runner_alive(config):
+                    name = config.resolve_path(config.storage.database_path).name
+                    message += f" No paper runner is working on {name}, so no job will come. Check the --config option."
+                claimed = {"job_id": None, "message": message}
+            print(json.dumps(claimed, indent=2))
             return 0
         if not args.job_id or (args.action == "submit" and not args.file):
             parser.error("browser-worker submit needs --job-id and --file; fail needs --job-id")
         try:
             if args.action == "fail":
-                adapter.queue.fail_job(args.job_id, args.error, worker_id=args.worker_id)
-                print(json.dumps({"job_id": args.job_id, "status": "FAILED"}, indent=2))
+                closed = adapter.queue.fail_job(args.job_id, args.error, worker_id=args.worker_id)
+                job_now = db.get_browser_job(args.job_id)
+                answer = {"job_id": args.job_id, "status": job_now.status if job_now else "UNKNOWN"}
+                if not closed and job_now and job_now.status in OPEN_JOB_STATUSES:
+                    answer["do_this"] = LOGIN_BUTTON_IS_NO_FAILURE + " Claim the job again with: browser-worker next"
+                print(json.dumps(answer, indent=2))
             else:
                 payload = json.loads(Path(args.file).read_text(encoding="utf-8-sig"))
                 print(json.dumps(adapter.queue.ingest_result(args.job_id, payload), indent=2))
@@ -305,6 +338,19 @@ def main(argv: list[str] | None = None) -> int:
             print(json.dumps({"error": str(exc)}, indent=2))
             return 1
         return 0
+
+    if args.command == "worker-prompt":
+        print(worker_prompt(config.project_root, args.config))
+        return 0
+
+    if args.command == "event-testability":
+        print(json.dumps(assess_events(db, config.dual_paper.session_days), indent=2))
+        return 0
+
+    if args.command == "paper-reconcile":
+        books = reconcile_paper_books(db)
+        print(json.dumps(books, indent=2))
+        return 0 if books["reconciled"] else 1
 
     if args.command == "dual-paper-start":
         try:
@@ -516,12 +562,34 @@ def main(argv: list[str] | None = None) -> int:
         interval = args.interval or config.research.interval_seconds
         print(f"Research collector running every {interval}s (Ctrl+C to stop). It never trades.")
         try:
-            ResearchService(config, db).run_loop(interval, max_passes=args.max_passes)
+            def analyze() -> None:
+                if not runner_alive(config):  # the runner does this itself
+                    dual_paper.gather_intelligence(skip_news_fetch=True)
+
+            ResearchService(config, db).run_loop(interval, max_passes=args.max_passes, after_pass=analyze if args.analyze else None)
         except RuntimeError as exc:
             print(json.dumps({"error": str(exc)}, indent=2))
             return 1
         except KeyboardInterrupt:
             print("Research collector stopped.")
+        return 0
+
+    if args.command == "research-pipeline":
+        print(json.dumps(pipeline_status(config, db), indent=2))
+        return 0
+
+    if args.command == "research-analyze":
+        if runner_alive(config):
+            print(json.dumps({"skipped": "The paper runner is alive and analyses events itself."}))
+            return 0
+        if args.max is not None:
+            config.dual_paper.macro_engine.max_new_analyses_per_cycle = max(1, args.max)
+        intel = dual_paper.gather_intelligence(skip_news_fetch=True)
+        print(json.dumps({
+            "analysed": [{"event": a["event_headline"], "ai_available": a["ai_available"]} for a in intel["analyses"]],
+            "decisions": [{"decision": t["committee_decision"], "status": t["status"], "why": t["validation_errors"]} for t in intel["theses"]],
+            "pipeline": pipeline_status(config, db),
+        }, indent=2))
         return 0
 
     if args.command == "research-status":

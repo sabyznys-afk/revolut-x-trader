@@ -8,7 +8,7 @@ import hashlib
 import logging
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 from revolut_x_trader.config import AppConfig
 from revolut_x_trader.engine.supervision import remove_pid_file, write_pid_file
@@ -20,6 +20,7 @@ from revolut_x_trader.news.collector import NewsCollector
 from revolut_x_trader.news.evidence import EvidenceFetcher
 from revolut_x_trader.research.cross_asset import refresh_cross_asset
 from revolut_x_trader.news.sources import NEWS_SOURCES, NewsFeedSource
+from revolut_x_trader.research.pipeline import pipeline_status
 from revolut_x_trader.research.social_x import XConnector
 from revolut_x_trader.research.universe import Universe
 from revolut_x_trader.storage.db import Database
@@ -103,7 +104,9 @@ class ResearchService:
                 fetched += len(self.evidence.fetch(event))
         return fetched
 
-    def run_loop(self, interval_seconds: int, max_passes: Optional[int] = None) -> None:
+    def run_loop(
+        self, interval_seconds: int, max_passes: Optional[int] = None, after_pass: Optional[Callable[[], Any]] = None
+    ) -> None:
         interval = max(60, interval_seconds)
         data_dir = self.config.resolve_path(self.config.storage.database_path).parent
         lock = data_dir / "research_daemon.lock"
@@ -126,6 +129,11 @@ class ResearchService:
                         passes, result["sources_ok"], result["sources_total"], result["new_items"], result["events"],
                         list(result["errors"]),
                     )
+                    if after_pass is not None:
+                        try:
+                            after_pass()
+                        except Exception:  # analysis may fail; collection goes on
+                            logger.exception("Analysis after research pass #%d failed", passes)
                     if max_passes is not None and passes >= max_passes:
                         return
                     time.sleep(max(5.0, interval - (time.monotonic() - started)))
@@ -145,6 +153,8 @@ def source_health(config: AppConfig, db: Database) -> list[dict[str, Any]]:
             state = "DISABLED"
         elif not health:
             state = "NEVER_TRIED"
+        elif failures and health.get("last_status") == "bot_challenge":
+            state = "BLOCKED"
         elif failures:
             state = "FAILING"
         else:
@@ -168,8 +178,9 @@ def research_status(config: AppConfig, db: Database) -> dict[str, Any]:
         "daemon_running": running,
         "last_collect_at": db.get_state("research_last_collect", "") or None,
         "sources": {s: states.count(s) for s in sorted(set(states))},
-        "failing": [{"name": r["name"], "error": r["last_error"]} for r in rows if r["state"] == "FAILING"],
+        "failing": [{"name": r["name"], "error": r["last_error"]} for r in rows if r["state"] in ("FAILING", "BLOCKED")],
         "stored_items": db.count_research_items(),
         "stored_dossiers": db.count_research_dossiers(),
+        "pipeline": pipeline_status(config, db),
         "x": XConnector(config, db).status(),
     }

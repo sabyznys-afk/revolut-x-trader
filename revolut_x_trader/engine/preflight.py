@@ -3,8 +3,10 @@
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 
+from revolut_x_trader.browser.bridge import BrowserJobQueue
 from revolut_x_trader.market.quality import parse_iso
 from revolut_x_trader.market.scan_proof import verify_scan
+from revolut_x_trader.research.pipeline import runner_alive
 from revolut_x_trader.research.universe import Universe
 from revolut_x_trader.risk.guardrails import RiskManager
 
@@ -49,6 +51,19 @@ def preflight(dual: "DualPaperEngine") -> dict[str, Any]:
         blockers.append(f"Latest session is {session.strategy_name}; run dual-paper-start.")
     if not proof.ok:
         blockers.append("No current validated Revolut X scan: " + "; ".join(proof.failures[:3]))
+    queue = BrowserJobQueue(config, db)
+    worker = queue.worker_health.health()
+    causes = queue.failure_breakdown()
+    steps: list[str] = []
+    if not worker["is_healthy"]:
+        seen = worker["last_heartbeat_at"] or "never"
+        blockers.append(f"No Antigravity browser worker is active (state {worker['state']}, last seen {seen}).")
+        steps.append("Open Antigravity and paste the text printed by: worker-prompt")
+    if not runner_alive(config):
+        blockers.append("The paper runner is not running for this database.")
+        steps.append("Start it with: dual-paper-daemon --interval 300")
+    if any("Reasoning model" in b for b in blockers):
+        steps.append("Start Ollama (ollama serve); it needs about 10 GB of free memory for the 12B model.")
     warnings: list[str] = []
     if not _recent(db.get_state("browser_worker_last_claim", ""), WORKER_RECENT_MINUTES):
         warnings.append(f"The Antigravity worker has claimed no job in {WORKER_RECENT_MINUTES} minutes.")
@@ -58,6 +73,9 @@ def preflight(dual: "DualPaperEngine") -> dict[str, Any]:
         warnings.append("No verified EUR/USD rate: USD pairs will be skipped.")
     return {
         "ready": not blockers,
+        "database": config.resolve_path(config.storage.database_path).name,
+        "next_steps": steps,
+        "recent_scan_failure_causes": causes,
         "blockers": blockers,
         "warnings": warnings,
         "session": {"id": session.id, "status": session.status, "strategy": session.strategy_name},

@@ -1,4 +1,5 @@
 import json
+import logging
 import sqlite3
 import threading
 from contextlib import closing
@@ -39,6 +40,9 @@ from revolut_x_trader.models import (
     WorkerHeartbeat,
     utc_now_iso,
 )
+from revolut_x_trader.storage.order_repair import SEEDED_PAPER_CASH_USD, repair_paper_orders
+
+logger = logging.getLogger("revolut_x_trader.storage")
 
 SCHEMA_SQL = """
 PRAGMA journal_mode=WAL;
@@ -731,6 +735,10 @@ class Database:
                 """
             )
 
+            repaired = repair_paper_orders(conn)
+            if repaired:
+                logger.warning("Filled in missing columns of %d old paper order(s); originals are in data_repairs", len(repaired))
+
             # Enforce persistent unique idempotency keys on orders table
             try:
                 conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_unique_idem ON orders(idempotency_key)")
@@ -755,7 +763,7 @@ class Database:
                 "ai_calls_local": "0",
                 "ai_calls_skipped_cache": "0",
                 "ollama_status": "UNKNOWN",
-                "paper_cash_usd": "10000.0",
+                "paper_cash_usd": str(SEEDED_PAPER_CASH_USD),
             }
             for k, v in defaults.items():
                 conn.execute(
@@ -1555,7 +1563,7 @@ class Database:
                     order.submit_job_id,
                     order.reconcile_job_id,
                     order.exchange_order_ref,
-                    int(order.is_simulated),
+                    int(order.is_simulated or order.mode == "PAPER"),
                     order.error_message,
                     order.created_at,
                     order.updated_at,
@@ -1610,7 +1618,7 @@ class Database:
                     order.submit_job_id,
                     order.reconcile_job_id,
                     order.exchange_order_ref,
-                    int(order.is_simulated),
+                    int(order.is_simulated or order.mode == "PAPER"),
                     order.error_message,
                     order.created_at,
                     order.updated_at,

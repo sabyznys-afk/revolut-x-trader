@@ -129,6 +129,7 @@ def _research(config: AppConfig, db: Database) -> dict[str, Any]:
         "last_collect_at": status["last_collect_at"],
         "stored_items": status["stored_items"],
         "stored_dossiers": status["stored_dossiers"],
+        "pipeline": {k: v for k, v in status["pipeline"].items() if k != "database"},
         "sources": [
             {k: row[k] for k in ("name", "tier", "state", "last_success_at", "last_status", "consecutive_failures")}
             for row in source_health(config, db)

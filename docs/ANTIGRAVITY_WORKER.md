@@ -6,25 +6,22 @@ Antigravity desktop app** executes them with `webview_browser` and writes the re
 
 Paper observation only. The worker never clicks Buy/Sell, never fills an order form, never submits anything.
 
-## Paste this into an Antigravity agent
+## Start the worker
 
-```text
-You are the read-only market observation worker for D:\revolut-x-trader. Use only the built-in
-browser (webview_browser), in its existing tab and session. Never use another browser, any Revolut
-API, page.evaluate, window, document or screen coordinates. Never click Buy, Sell or any order,
-transfer or withdrawal control, and never type into a form. If a login, MFA or CAPTCHA page appears,
-stop and ask me.
+Print the instructions with this installation's folder and configuration, and paste them into an Antigravity agent:
 
-Repeat until I tell you to stop:
-1. Run: python run_bot.py browser-worker next
-2. If job_id is null, wait 30 seconds and go to step 1.
-3. Run the JavaScript in script_path, unchanged, with webview_browser.
-4. Save exactly the JSON it returns to the path in write_result_to. Never edit, complete or invent
-   values. Write to a .tmp file first, then rename it.
-5. If the script cannot run, run:
-   python run_bot.py browser-worker fail --job-id <job_id> --error "<what happened>"
-6. Go to step 1.
+```powershell
+python run_bot.py worker-prompt
 ```
+
+With a second configuration, name it, or the worker looks at the wrong queue and finds nothing:
+
+```powershell
+python run_bot.py --config config/trading_config.demo.local.yaml worker-prompt
+```
+
+The worker reads public prices, so **no login is needed**. "Log in" and "Sign up" buttons on the trade page are normal. Only when the
+page itself is replaced by a login, MFA or CAPTCHA page does the worker stop and ask.
 
 Then, in a terminal (`dual-paper-preflight` lists anything still blocking the start, and
 `universe-verify` queues a scan of candidate pairs that have no recent observation):
@@ -49,6 +46,22 @@ python run_bot.py dual-paper-daemon --interval 300
 | Worker writes results to | `data/browser_queue/inbox/<job_id>.json` |
 | Ingested results | `data/browser_queue/completed/` |
 | Failed, expired or rejected | `data/browser_queue/failed/` and `browser_jobs.error` in SQLite |
+
+## When a scan goes wrong
+
+| Cause in `browser-worker-status` | Meaning | What happens |
+| --- | --- | --- |
+| `LOGIN_BUTTON_SEEN` | The worker stopped although prices were visible | The job is offered once more with a note |
+| `HUMAN_ACTION_NEEDED` | A login, MFA or CAPTCHA page replaced the trade page | You have to act |
+| `WORKER_HAS_NO_BROWSER_TOOL` | The agent has no `webview_browser`, for example in a scheduled run | Start it in the app itself |
+| `NO_WORKER` | Nobody took the job | Start the worker |
+| `WORKER_SILENT` | The job was taken but nothing came back | Queued again |
+| `SCRIPT_TIMEOUT` | The page was too slow for the 30 second limit | Queued again |
+| `DELIVERED_TOO_LATE` | Prices were older than 120 seconds on arrival | Queued again |
+
+The scan script stops itself after 26 seconds and marks pairs it did not reach as `skipped`; the queue asks for those again, in up to
+three passes. A failed scan is repeated twice within a tick. This shorter script gives the same prices as the old one on recorded
+pages, but **it has not yet run in the real Antigravity browser** (2027-01-02).
 
 ## Lifecycle
 

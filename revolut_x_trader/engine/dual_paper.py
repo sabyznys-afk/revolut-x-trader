@@ -1122,8 +1122,12 @@ class DualPaperEngine:
         skip_news_fetch: bool = False,
         use_ai: bool = True,
         pairs: Optional[list[str]] = None,
+        analyze: bool = True,
     ) -> dict[str, Any]:
-        """News -> verification -> committee. Slow (local LLM), so it runs BEFORE the price scan."""
+        """News -> verification -> committee. Slow (local LLM), so it runs BEFORE the price scan.
+
+        `analyze=False` keeps everything except new model calls, for a scan that is already in hand.
+        """
         target_pairs = [p.upper() for p in (pairs or Universe(self.config, self.db).active_pairs())]
         candles_by_pair: dict[str, list] = {}
         technicals: dict[str, TechnicalAnalysis] = {}
@@ -1159,7 +1163,13 @@ class DualPaperEngine:
 
         analyses_out: list[dict[str, Any]] = []
         theses_out: list[dict[str, Any]] = []
-        if use_ai and not self.risk.is_emergency_stopped()[0]:
+        model_down = use_ai and not self.macro_engine.reasoning_available()
+        if use_ai and analyze:
+            self.db.set_state("analysis_last_attempt", utc_now_iso())
+        if model_down:
+            # One recorded state, not a fresh empty analysis of the same event on every tick.
+            self.db.set_state("ollama_status", "UNAVAILABLE")
+        if use_ai and analyze and not model_down and not self.risk.is_emergency_stopped()[0]:
             rank = {"HIGH": 2, "MEDIUM": 1, "LOW": 0}
             queue = sorted(
                 (e for e in news_events if e.confirmed and not e.retracted and not e.timestamp_estimated),
@@ -1194,6 +1204,7 @@ class DualPaperEngine:
             "analyses": analyses_out,
             "theses": theses_out,
             "use_ai": use_ai,
+            "model_down": model_down,
         }
 
     def pending_theses(self) -> list[InvestmentThesis]:
@@ -1286,7 +1297,7 @@ class DualPaperEngine:
                 decisions_by_acct[aid].append(dec.model_dump())
 
         if not shared:
-            ai_down = any(not a.get("ai_available") for a in intel["analyses"])
+            ai_down = intel.get("model_down", False) or any(not a.get("ai_available") for a in intel["analyses"])
             if stopped:
                 code, reason = "SKIPPED_EMERGENCY_STOP", f"Emergency STOP active: {stop_reason}"
             elif not proof.ok:

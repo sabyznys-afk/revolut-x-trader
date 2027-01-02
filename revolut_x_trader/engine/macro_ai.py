@@ -260,6 +260,9 @@ class MacroEventEngine:
         """The approved universe: what the committee must compare."""
         return self.universe.active_assets()
 
+    def reasoning_available(self) -> bool:
+        return self.config.ai.enabled and self.ollama.is_available() and self.ollama.has_model(self.config.ai.reasoning_model)
+
     def triage_materiality(self, event: NewsEvent) -> tuple[bool, str]:
         """Use lightweight model (`qwen2.5:1.5b`) when available to skip trivial noise."""
         if event.retracted:
@@ -561,11 +564,14 @@ cited_sources must copy names exactly from "Corroborating sources" above; do not
             if asset_sym not in universe_assets or any(a.asset == asset_sym for a in asset_impacts):
                 continue
             direction = str(ai_item.get("direction", "NEUTRAL")).upper()
+            score = max(-1.0, min(1.0, _num(ai_item.get("impact_score"))))
+            if direction in ("BULLISH", "BEARISH"):  # the model sometimes writes BEARISH with +0.7
+                score = abs(score) if direction == "BULLISH" else -abs(score)
             asset_impacts.append(
                 AssetImpactAssessment(
                     asset=asset_sym,  # type: ignore[arg-type]
                     direction=direction if direction in ("BULLISH", "BEARISH", "NEUTRAL", "MIXED") else "NEUTRAL",  # type: ignore[arg-type]
-                    impact_score=max(-1.0, min(1.0, _num(ai_item.get("impact_score")))),
+                    impact_score=score,
                     relevance_dimensions=drivers_for(asset_sym),
                     transmission_note=str(ai_item.get("transmission_note", ""))[:300],
                     confidence=max(0.0, min(1.0, _num(ai_item.get("confidence"), 0.5))),

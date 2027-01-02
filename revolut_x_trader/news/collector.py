@@ -7,6 +7,7 @@ import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from typing import Optional
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -99,29 +100,52 @@ def is_retraction_headline(title: str) -> bool:
     return bool(re.match(r"^(retract|retracted|retraction|withdrawn|kills?\s+story|false\s+report)", (title or "").strip(), re.IGNORECASE))
 
 
+MAX_RETRY_AFTER_SECONDS = 86_400.0
+MAX_BACKOFF_SECONDS = 21_600.0
+CHALLENGE_COOLDOWN_SECONDS = 86_400.0
+_CHALLENGE_TEXT = re.compile(r"security checkpoint|just a moment\.\.\.|captcha|verify you are human", re.I)
+
+
+def is_bot_challenge(resp: httpx.Response) -> bool:
+    """The site asks for proof of a human browser. That is a refusal, not a rate limit: retrying cannot
+    help and getting past it is not ours to attempt, so the source is left alone for a day."""
+    if "challenge" in (resp.headers.get("x-vercel-mitigated", ""), resp.headers.get("cf-mitigated", "")):
+        return True
+    return resp.status_code in (403, 429, 503) and "html" in resp.headers.get("content-type", "") and bool(
+        _CHALLENGE_TEXT.search(resp.text[:4000])
+    )
+
+
+def _is_xml(text: str) -> bool:
+    try:
+        ET.fromstring(text)
+        return True
+    except ET.ParseError:
+        return False
+
+
 def parse_retry_after_seconds(header_value: Optional[str], default_seconds: float) -> float:
     if not header_value:
         return default_seconds
     val = header_value.strip()
     if val.isdigit():
-        return max(5.0, min(3600.0, float(val)))
+        return max(5.0, min(MAX_RETRY_AFTER_SECONDS, float(val)))
     try:
         dt = parsedate_to_datetime(val)
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=timezone.utc)
         delta = (dt - datetime.now(timezone.utc)).total_seconds()
-        return max(5.0, min(3600.0, delta))
+        return max(5.0, min(MAX_RETRY_AFTER_SECONDS, delta))
     except Exception:
         return default_seconds
 
 
 def compute_backoff_seconds(consecutive_failures: int, retry_after: Optional[str] = None, rng: Optional[random.Random] = None) -> float:
+    """Doubles per failure up to six hours. The server's Retry-After can only make the wait longer."""
     r = rng or random
-    base = min(3600.0, 60.0 * (2 ** max(0, consecutive_failures - 1)))
-    jitter = r.uniform(0.0, min(30.0, base * 0.15))
-    if retry_after:
-        return max(parse_retry_after_seconds(retry_after, base), 5.0)
-    return round(min(3600.0, base + jitter), 1)
+    base = min(MAX_BACKOFF_SECONDS, 60.0 * (2 ** min(20, max(0, consecutive_failures - 1))))
+    wait = base + r.uniform(0.0, base * 0.15)
+    return round(max(wait, parse_retry_after_seconds(retry_after, 0.0)), 1)
 
 
 def parse_feed_xml(xml_text: str, source: NewsFeedSource, max_items: int = 20) -> list[NewsItem]:
@@ -252,7 +276,7 @@ class NewsCollector:
     def _record_failure(self, source_name: str, status_label: str, error_msg: str, retry_after: Optional[str] = None) -> float:
         health = self.db.get_news_source_health(source_name) or {}
         failures = int(health.get("consecutive_failures") or 0) + 1
-        delay = compute_backoff_seconds(failures, retry_after=retry_after)
+        delay = CHALLENGE_COOLDOWN_SECONDS if status_label == "bot_challenge" else compute_backoff_seconds(failures, retry_after=retry_after)
         cooldown_until = (datetime.now(timezone.utc) + timedelta(seconds=delay)).isoformat()
         self.db.upsert_news_source_health(
             source_name=source_name,
@@ -285,15 +309,19 @@ class NewsCollector:
             resp = await client.get(url, headers=headers, follow_redirects=True)
             if resp.status_code == 304:
                 return 304, [], None, None
+            if is_bot_challenge(resp):
+                return resp.status_code, [], "bot_challenge", resp.headers.get("retry-after")
             if resp.status_code == 429:
                 return 429, [], "http_429", resp.headers.get("retry-after")
             if resp.status_code >= 400:
                 return resp.status_code, [], f"http_{resp.status_code}", resp.headers.get("retry-after")
-            self.db.set_http_cache(url, resp.headers.get("etag"), resp.headers.get("last-modified"))
             if source.feed_format == "worldbank_json":
                 parsed = parse_worldbank_json(resp.text, source, max_items=self.config.news.max_items_per_feed)
             else:
                 parsed = parse_feed_xml(resp.text, source, max_items=self.config.news.max_items_per_feed)
+                if not parsed and not _is_xml(resp.text):
+                    return resp.status_code, [], "not_a_feed", None
+            self.db.set_http_cache(url, resp.headers.get("etag"), resp.headers.get("last-modified"))
             return resp.status_code, parsed, None, None
         except Exception as exc:
             return 0, [], str(exc), None
@@ -309,7 +337,11 @@ class NewsCollector:
         last_retry_after = None
         last_status = "error"
 
+        refused_hosts: set[str] = set()
         for idx, url in enumerate(urls_to_try):
+            host = urlsplit(url).netloc.lower()
+            if host in refused_hosts:
+                continue  # a second request to a site that just refused one is what earns a longer ban
             code, batch, err, retry_after = await self._try_url(client, url, source)
             if code == 304:
                 self._record_success(source.name, "304_not_modified")
@@ -319,8 +351,13 @@ class NewsCollector:
                 self._record_success(source.name, f"{label}:{len(batch)}")
                 return source.name, batch, None
             last_err = err or f"http_{code}"
-            last_status = f"http_{code}" if code else "transport_error"
+            if err in ("bot_challenge", "not_a_feed"):
+                last_status = err
+            else:
+                last_status = f"http_{code}" if code else "transport_error"
             last_retry_after = retry_after
+            if code == 429 or err == "bot_challenge":
+                refused_hosts.add(host)
 
         # All primary/fallback attempts failed -> enter exponential cooldown (zero retry storms)
         delay = self._record_failure(source.name, last_status, last_err or "failed", retry_after=last_retry_after)

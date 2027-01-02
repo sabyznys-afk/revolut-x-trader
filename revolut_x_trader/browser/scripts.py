@@ -217,33 +217,79 @@ return {{
     return script.strip()
 
 
+# Antigravity stops a webview script after 30 s. The scan stops itself earlier and reports the pairs
+# it did not reach, so a slow page costs a second pass instead of the whole scan.
+SCAN_LIMIT_MS = 26_000
+
+
 def compile_multi_pair_scan_script(pairs: list[str]) -> str:
+    """Read-only. Kept short on purpose: the worker is a language model that copies this script into
+    its browser tool and copies the result into a file, so every character costs observation age."""
     clean_pairs = [p.upper().strip() for p in pairs if p.strip()]
     script = (
-        _common_helpers_js()
-        + f"""
-const pairs = {json.dumps(clean_pairs)};
-const snapshots = [];
-for (const pair of pairs) {{
-  try {{
-    const targetUrl = {json.dumps(BASE_URL)} + '/trade/' + pair;
-    if (!page.url().toUpperCase().endsWith('/TRADE/' + pair)) {{
-      await page.goto(targetUrl, {{ waitUntil: 'domcontentloaded' }});
-      await page.setViewportSize({{ width: 1280, height: 938 }}).catch(() => null);
-      await page.getByRole('button', {{ name: 'Currency pair selector' }}).waitFor({{ state: 'visible', timeout: 6000 }}).catch(() => null);
-      await page.waitForTimeout(800);
-    }}
-    await page.getByText(/%\\s*spread/i).first().waitFor({{ state: 'visible', timeout: 4000 }}).catch(() => null);
-    snapshots.push(await readSinglePairData(pair));
-  }} catch (err) {{
-    snapshots.push({{ pair, pair_matched: false, error: String(err).slice(0, 200) }});
-  }}
-}}
-return {{
-  job_type: 'multi_pair_scan',
-  scanned_at: new Date().toISOString(),
-  snapshots,
-}};
+        "// Public market data: a visible 'Log in' button is normal here and is not a failure.\n"
+        f"const pairs = {json.dumps(clean_pairs)};\n"
+        f"const LIMIT = {SCAN_LIMIT_MS};\n"
+        f"const BASE = {json.dumps(BASE_URL + '/trade/')};\n"
+        + r"""const T0 = Date.now(), snapshots = [];
+let read = 0;
+const left = (cap) => Math.max(300, Math.min(cap, LIMIT - (Date.now() - T0)));
+const count = (loc) => loc.count().catch(() => 0);
+const raw = (loc) => loc.first().innerText({ timeout: left(2500) }).catch(() => '');
+const text = async (loc) => (await raw(loc)).replace(/\s+/g, ' ').trim();
+const byRole = (role, name) => page.getByRole(role, { name });
+await page.setViewportSize({ width: 1280, height: 938 }).catch(() => null);
+for (const pair of pairs) {
+  const used = Date.now() - T0;
+  if (read > 0 && LIMIT - used < 1.2 * used / read) { snapshots.push({ pair, skipped: 'time_limit' }); continue; }
+  read += 1;
+  try {
+    if (!page.url().toUpperCase().endsWith('/TRADE/' + pair)) {
+      await page.goto(BASE + pair, { waitUntil: 'domcontentloaded', timeout: left(12000) });
+    }
+    const spread = page.getByText(/%\s*spread/i);
+    await spread.first().waitFor({ state: 'visible', timeout: left(8000) }).catch(() => null);
+    await page.waitForTimeout(300);
+    const [shown, heading, spreadText, book, login, signup, h1, tab, avail, sides, types, quote, base] = await Promise.all([
+      text(byRole('button', 'Currency pair selector')),
+      text(page.getByRole('heading', { level: 1 })),
+      text(spread),
+      raw(page.getByText(/Price \(/i).locator('..').locator('..')),
+      count(byRole('button', 'Log in')),
+      count(byRole('button', 'Sign up')),
+      count(page.getByRole('heading', { level: 1 })),
+      count(byRole('tab', 'Order book')),
+      count(byRole('group', 'Available')),
+      count(byRole('tablist', 'Order sides')),
+      count(byRole('tablist', 'Order types')),
+      count(page.getByLabel('Quote currency')),
+      count(page.getByLabel('Base currency')),
+    ]);
+    const timestamp = new Date().toISOString();
+    const url = page.url();
+    const lines = book.split('\n').map((l) => l.trim()).filter(Boolean);
+    const mid = lines.findIndex((l) => /spread/i.test(l));
+    const loginPage = /\/(login|sign-in)/i.test(url);
+    snapshots.push({
+      pair, url, timestamp,
+      displayed_pair: shown,
+      pair_matched: shown.toUpperCase().includes(pair),
+      authenticated: !loginPage && login === 0 && signup === 0 && avail > 0,
+      login_visible: login > 0,
+      login_page: loginPage,
+      landmarks: {
+        pair_selector_button: shown !== '', ticker_heading: h1 > 0, order_book_tab: tab > 0, available_group: avail > 0,
+        order_sides_tablist: sides > 0, order_types_tablist: types > 0, quote_currency_input: quote > 0, base_currency_input: base > 0,
+      },
+      ticker_heading_text: heading,
+      spread_text: spreadText,
+      order_book_text: lines.slice(Math.max(0, mid - 8), mid < 0 ? 40 : mid + 10).join('\n'),
+    });
+  } catch (err) {
+    snapshots.push({ pair, error: String(err).slice(0, 200) });
+  }
+}
+return { job_type: 'multi_pair_scan', scanned_at: new Date().toISOString(), elapsed_ms: Date.now() - T0, snapshots };
 """
     )
     assert_webview_compatible(script)

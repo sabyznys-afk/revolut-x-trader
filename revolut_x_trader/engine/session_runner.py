@@ -17,7 +17,7 @@ import time
 from datetime import datetime, timezone
 from typing import Any, Optional
 
-from revolut_x_trader.browser.bridge import OPEN_JOB_STATUSES, AntigravityNativeBrowserAdapter
+from revolut_x_trader.browser.bridge import OPEN_JOB_STATUSES, AntigravityNativeBrowserAdapter, classify_failure
 from revolut_x_trader.config import AppConfig
 from revolut_x_trader.engine.dual_paper import DualPaperEngine
 from revolut_x_trader.engine.supervision import (
@@ -35,6 +35,7 @@ from revolut_x_trader.storage.db import Database
 logger = logging.getLogger("revolut_x_trader.session_runner")
 
 CYCLE_LOCK = "dual_paper_cycle"
+MAX_SCAN_RETRIES = 2  # per tick
 RESUME_COMMAND = "python run_bot.py dual-paper-daemon --interval 300"
 
 
@@ -151,15 +152,52 @@ class SevenDayPaperSessionRunner:
         return self.browser.queue_multi_pair_scan(pairs).id
 
     def _await_job(self, job_id: str, wait_seconds: int) -> dict[str, Any]:
+        """Wait for the scan. A failed or rejected one is asked again while this tick still has time."""
         deadline = time.monotonic() + max(0, wait_seconds)
+        retries = 0
         while True:
             self.browser.queue.process_inbox()
             job = self.db.get_browser_job(job_id)
             done = job is None or job.status not in OPEN_JOB_STATUSES
-            if done or time.monotonic() >= deadline or self.risk.is_emergency_stopped()[0]:
+            if time.monotonic() >= deadline or self.risk.is_emergency_stopped()[0]:
                 break
+            if done:
+                cause = classify_failure(job.error) if job else "OTHER"
+                hopeless = cause in ("HUMAN_ACTION_NEEDED", "WORKER_HAS_NO_BROWSER_TOOL")
+                if (job and job.status == "VALIDATED") or hopeless or retries >= MAX_SCAN_RETRIES:
+                    break
+                retries += 1
+                job_id = self._ensure_scan_job()
+                continue
             time.sleep(2)
-        return {"job_id": job_id, "status": job.status if job else "UNKNOWN", "error": job.error if job else None}
+        return {
+            "job_id": job_id, "status": job.status if job else "UNKNOWN",
+            "error": job.error if job else None, "retries": retries,
+        }
+
+    def _idle(self, seconds: float, job_id: Optional[str]) -> Optional[str]:
+        """Sleep until the next tick, but return the scan at once if the worker delivers it late.
+
+        Its prices are refused after 120 s, so leaving it for the next tick would waste it. If the scan
+        is gone and the worker shows up again, one new scan is queued instead of waiting for the tick.
+        """
+        deadline = time.monotonic() + seconds
+        requeued = False
+        while (remaining := deadline - time.monotonic()) > 0:
+            if job_id is None:
+                time.sleep(remaining)
+                break
+            self.browser.queue.process_inbox()
+            self.browser.queue.expire_stale_jobs()
+            job = self.db.get_browser_job(job_id)
+            if job is not None and job.status == "VALIDATED":
+                return job.id
+            if not requeued and (job is None or job.status not in OPEN_JOB_STATUSES):
+                worker = self.browser.queue.worker_health.health()
+                if worker["is_healthy"] and worker["state"] == "POLLING" and not self.risk.is_emergency_stopped()[0]:
+                    job_id, requeued = self._ensure_scan_job(), True
+            time.sleep(min(2.0, remaining))
+        return None
 
     def _snapshot_equities(self) -> tuple[dict[str, float], dict[str, float], dict[str, dict[str, Any]]]:
         equities: dict[str, float] = {}
@@ -178,7 +216,10 @@ class SevenDayPaperSessionRunner:
         skip_news_fetch: bool = False,
         use_ai: bool = True,
         wait_seconds: int = 0,
+        delivered_scan_job_id: Optional[str] = None,
     ) -> dict[str, Any]:
+        """`delivered_scan_job_id`: a scan that validated between ticks. News and reasoning are then
+        skipped, because they take minutes and the prices are only good for two."""
         tick_started_at = utc_now_iso()
         tick_t0 = time.monotonic()
         stopped, stop_reason = self.risk.is_emergency_stopped()
@@ -209,11 +250,19 @@ class SevenDayPaperSessionRunner:
         try:
             self.browser.queue.process_inbox()
             self.browser.queue.expire_stale_jobs()
-            intel = self.dual.gather_intelligence(skip_news_fetch=skip_news_fetch, use_ai=use_ai)
+            intel = self.dual.gather_intelligence(
+                skip_news_fetch=skip_news_fetch or delivered_scan_job_id is not None,
+                use_ai=use_ai,
+                analyze=delivered_scan_job_id is None,
+            )
 
-            if queue_browser_scan and not self.risk.is_emergency_stopped()[0]:
+            if delivered_scan_job_id is not None:
+                job_id = delivered_scan_job_id
+                scan = {"job_id": job_id, "status": "VALIDATED", "error": None, "delivered_between_ticks": True}
+            elif queue_browser_scan and not self.risk.is_emergency_stopped()[0]:
                 job_id = self._ensure_scan_job()
                 scan = self._await_job(job_id, wait_seconds)
+                job_id = scan["job_id"]
 
             # Always run: open positions are monitored even when the scan failed; entries are blocked then.
             cycle = self.dual.execute_cycle(intel, scan_job_id=job_id)
@@ -368,6 +417,7 @@ class SevenDayPaperSessionRunner:
                 self.db.release_lock(CYCLE_LOCK, self.db.get_state("dual_paper_cycle_owner", ""))
                 self.db.set_state("dual_paper_runner_interval", str(interval))
                 ticks = 0
+                delivered: Optional[str] = None
                 while True:
                     ticks += 1
                     started = time.monotonic()
@@ -377,6 +427,7 @@ class SevenDayPaperSessionRunner:
                             queue_browser_scan=True,
                             use_ai=use_ai,
                             wait_seconds=self.config.browser.worker_wait_seconds,
+                            delivered_scan_job_id=delivered,
                         )
                         self.db.set_state("dual_paper_runner_last_error", "")
                     except Exception as exc:  # one bad tick must not end a seven-day run
@@ -397,6 +448,7 @@ class SevenDayPaperSessionRunner:
                     target_interval = interval
                     if res.get("waiting_for_browser_worker"):
                         target_interval = max(interval, self.config.supervision.degraded_backoff_seconds)
-                    time.sleep(max(5.0, target_interval - (time.monotonic() - started)))
+                    waiting_for = res.get("queued_browser_scan_job") if res.get("waiting_for_browser_worker") else None
+                    delivered = self._idle(max(5.0, target_interval - (time.monotonic() - started)), waiting_for)
             finally:
                 remove_pid_file(self.pid_path, owner_pid=my_pid)

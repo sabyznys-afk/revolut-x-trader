@@ -89,6 +89,34 @@ MARKET_JOB_TYPES = ("market_snapshot", "multi_pair_scan")
 OPEN_JOB_STATUSES = ("PENDING", "EXPORTED", "EXECUTING")
 
 
+LOGIN_BUTTON_IS_NO_FAILURE = (
+    "Login is not needed for this job: it reads public prices. A visible 'Log in' or 'Sign up' button is normal. "
+    "Run the script unchanged and deliver what it returns. Stop only if the trade page itself is replaced by a "
+    "login, MFA or CAPTCHA page."
+)
+MAX_SCAN_PASSES = 3
+
+
+def classify_failure(error: Optional[str]) -> str:
+    """One label per cause, so the queue history says what to fix instead of only that something failed."""
+    low = (error or "").lower()
+    if any(w in low for w in ("captcha", "mfa", "verification code", "redirected to login", "login page")):
+        return "HUMAN_ACTION_NEEDED"
+    if "webview_browser" in low and any(w in low for w in ("unavailable", "not available", "missing")):
+        return "WORKER_HAS_NO_BROWSER_TOOL"
+    if any(w in low for w in ("unauthenticated", "not authenticated", "not logged in", "log in visible", "log in and sign up")):
+        return "LOGIN_BUTTON_SEEN"
+    if "no browser worker claimed" in low:
+        return "NO_WORKER"
+    if "within the lease" in low or "after the job deadline" in low:
+        return "WORKER_SILENT"
+    if "timeout" in low or "timed out" in low:
+        return "SCRIPT_TIMEOUT"
+    if "stale" in low:
+        return "DELIVERED_TOO_LATE"
+    return "OTHER"
+
+
 class JobStateError(ValueError):
     """A result was offered for a job that may no longer accept one (replay, expired, failed)."""
 
@@ -137,6 +165,8 @@ class BrowserJobQueue:
         )
         self._mark(job, "PENDING")
         self._mark(job, "EXPORTED")
+        if job_type in MARKET_JOB_TYPES:
+            job.payload["login_required"] = False
         meta_path.write_text(job.model_dump_json(indent=2), encoding="utf-8")
         self.db.save_browser_job(job)
         return job
@@ -213,7 +243,9 @@ class BrowserJobQueue:
             return {
                 "job_id": job.id,
                 "job_type": job.job_type,
-                "pairs": job.payload.get("pairs") or [job.pair],
+                "pairs": job.payload.get("remaining_pairs") or job.payload.get("pairs") or [job.pair],
+                "login_required": False,
+                "note": LOGIN_BUTTON_IS_NO_FAILURE,
                 "script_path": job.script_path,
                 "write_result_to": str(self.inbox_path(job.id)),
                 "expires_in_seconds": self.config.browser.job_lease_seconds,
@@ -225,6 +257,17 @@ class BrowserJobQueue:
         job = self.db.get_browser_job(job_id)
         if not job or job.status not in OPEN_JOB_STATUSES:
             return False
+        if (
+            job.job_type in MARKET_JOB_TYPES
+            and classify_failure(error) == "LOGIN_BUTTON_SEEN"
+            and not job.payload.get("login_button_answered")
+        ):
+            # On 2027-01-01 the worker gave up 18 times in a row for this reason while the same page
+            # had just delivered valid public prices without a login. Offer the job once more.
+            job.payload["login_button_answered"] = True
+            self._reopen(job, f"Worker stopped at a login button; offered again. {error}")
+            self.worker_health.record_heartbeat(worker_id=worker_id, state="POLLING")
+            return False
         self._close(job, "FAILED", error or "Worker reported failure.")
         self.worker_health.record_heartbeat(
             worker_id=worker_id,
@@ -233,6 +276,22 @@ class BrowserJobQueue:
             increment_failures=True,
         )
         return True
+
+    def _reopen(self, job: BrowserJob, note: str) -> None:
+        """Put an open job back in the queue. Its deadline does not move."""
+        self._mark(job, "EXPORTED", note)
+        job.claimed_at = None
+        self.db.save_browser_job(job)
+        self.db.log_event("browser", f"Browser job {job.id} offered again: {note}"[:300])
+
+    def failure_breakdown(self, limit: int = 50) -> dict[str, int]:
+        """Causes among the most recent jobs that did not validate."""
+        causes: dict[str, int] = {}
+        for job in self.db.list_browser_jobs(limit):
+            if job.status in ("FAILED", "EXPIRED", "INGESTED"):
+                cause = classify_failure(job.error)
+                causes[cause] = causes.get(cause, 0) + 1
+        return dict(sorted(causes.items(), key=lambda kv: -kv[1]))
 
     def process_inbox(self) -> list[dict[str, Any]]:
         """Ingest every result file the worker has delivered."""
@@ -271,6 +330,7 @@ class BrowserJobQueue:
         open_jobs = [j for j in jobs if j.status in OPEN_JOB_STATUSES]
         return {
             "job_counts": counts,
+            "recent_failure_causes": self.failure_breakdown(),
             "open_jobs": [
                 {"job_id": j.id, "status": j.status, "created_at": j.created_at, "script_path": j.script_path, "write_result_to": str(self.inbox_path(j.id))}
                 for j in open_jobs
@@ -293,6 +353,12 @@ class BrowserJobQueue:
             wanted = [str(p).upper() for p in (job.payload.get("pairs") or [job.pair])]
             if pair not in wanted:
                 return None, f"Pair {pair} was not requested by job {job.id}."
+        if raw_snap.get("skipped"):
+            return None, "Not reached within the script's time limit."
+        if raw_snap.get("login_page"):
+            return None, "A login page replaced the trade page; the person has to look at it."
+        if raw_snap.get("error"):
+            return None, f"Script error: {str(raw_snap['error'])[:160]}"
         if raw_snap.get("pair_matched") is False:
             return None, "Displayed pair did not match the requested pair."
         for field in ("displayed_pair", "ticker_heading_text"):
@@ -427,7 +493,17 @@ class BrowserJobQueue:
             self._mark(job, "COMPLETED" if ok else "FAILED")
             if ok and job.job_type in MARKET_JOB_TYPES:
                 wanted = [str(p).upper() for p in (job.payload.get("pairs") or [job.pair])]
-                missing = [p for p in wanted if p not in summary["ingested"]]
+                missing = [p for p in wanted if p not in summary["ingested"] and self.db.get_job_snapshot(job.id, p) is None]
+                skipped = {str(s.get("pair") or "").upper() for s in (result.get("snapshots") or []) if isinstance(s, dict) and s.get("skipped")}
+                passes = int(job.payload.get("passes") or 0) + 1
+                if job.job_type == "multi_pair_scan" and missing and set(missing) <= skipped and passes < MAX_SCAN_PASSES:
+                    # The script ran out of time. Keep the accepted pairs and ask only for the rest.
+                    job.payload.update({"passes": passes, "remaining_pairs": missing})
+                    job.result, job.completed_at, job.error = None, None, None
+                    Path(job.script_path).write_text(compile_multi_pair_scan_script(missing), encoding="utf-8")
+                    self._reopen(job, f"Pass {passes} accepted {len(summary['ingested'])} pairs; still to read: {', '.join(missing)}")
+                    summary.update({"job_status": job.status, "job_error": None, "remaining_pairs": missing})
+                    return summary
                 self._mark(job, "INGESTED")
                 if missing:
                     job.error = "No valid observation for: " + ", ".join(
