@@ -81,3 +81,22 @@ losing money. A finalist is rejected if it loses money after costs or does not b
   number and spread of the development attempts to a separate period. "No edge demonstrated" therefore does not mean "no edge exists".
   The thresholds stay as they are, because the results are known. A future protocol should deflate by the number of validated variants,
   use requirement 4 only as a diagnosis (it rejects families whose variants are all equally good), and average over rebalancing days.
+- 2027-01-02, before any result of round three. Rounds one and two used prices alone. Round three uses two kinds of information that are
+  new here. The author knows how markets moved, as stated above, and 2023 to 2025 was already used for price strategies, so a pass would
+  again have to be confirmed in 2026 and in paper trading.
+  - **Scheduled announcements** (`quant/events.py`): do Bitcoin and Ether move in a usable way around Fed decisions, US inflation figures
+    and US jobs figures? Their times are known in advance, so a hypothesis can be tested without news collection. One trade is half
+    Bitcoin and half Ether, bought and sold at hourly opens, with the cost model of round one. Seven hypotheses, the three kinds pooled:
+    `before_24` (bought 24 hours before, sold at the last full hour before the announcement), and four entries after it, each held 24 or
+    72 hours: `up` (the first reaction is a rise of more than one standard deviation), `down` (a fall of that size), and `after`
+    (always). That is 1 + 3 x 2 = 7. The reaction stands in for the surprise, because forecasts of economists are not available here.
+    It is measured from the last hourly open at or before the announcement to the first one at least 60 minutes after it, against
+    windows of the same length in the 30 days before. Trades never overlap. On 2023 to 2025 only one holding time per idea is tested,
+    the one with the higher t-value in 2018 to 2022, and only if it made money there: at most four tests.
+    A pass needs all of: positive average after costs with a Holm-corrected one-sided p below 0.05; better than the same rule on days
+    without an announcement (p below 0.05); profitable at double costs and one hour late; positive in two of three years; 30 trades.
+  - **Funding rates** (`quant/funding.py`): what holders of perpetual futures pay each other shows how one-sided the market is. Daily
+    bars, three families, 21 variants, same nine requirements and the same register as before: `crowding` (hold Bitcoin except while
+    its funding is among the highest of the past year), `unloved` (the five of the 20 most traded coins with the lowest funding), and
+    `capitulation` (buy Bitcoin and Ether after funding turned negative). Before funding data exists (September 2019), `crowding`
+    holds Bitcoin and the others hold cash.
