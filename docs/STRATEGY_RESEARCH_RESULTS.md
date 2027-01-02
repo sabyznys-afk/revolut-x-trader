@@ -1,6 +1,6 @@
 # What the strategy research found
 
-**No edge demonstrated.** 434 variants from 12 families were tested on 2018 to 2022. The 35 chosen ones were tested on 2023 to 2025, and
+**No edge demonstrated.** 455 variants from 15 families were tested on 2018 to 2022. The 44 chosen ones were tested on 2023 to 2025, and
 none met all nine requirements of the [protocol](STRATEGY_RESEARCH_PROTOCOL.md). In those three years none of them had a better Sharpe
 ratio than simply holding Bitcoin. The data of 2026 was therefore never opened.
 
@@ -23,7 +23,7 @@ Every attempt is listed in [strategy_attempts.csv](strategy_attempts.csv).
 
 ## Development, 2018 to 2022
 
-These figures were used to choose, so they flatter. Bitcoin had a Sharpe ratio of 0.43 in this period.
+Rounds one and two. These figures were used to choose, so they flatter. Bitcoin had a Sharpe ratio of 0.43 in this period.
 
 | Family | Variants | Sharpe, median | Sharpe, best | Share better than Bitcoin |
 |---|---|---|---|---|
@@ -96,6 +96,57 @@ untouched.
 
 The same chance for these 5 is 65%.
 
+## Round three: announcements and funding rates
+
+Rounds one and two used prices alone. Round three asked whether two other kinds of information help.
+
+### Scheduled announcements
+
+Fed decisions, US inflation figures and US jobs figures have exact times that are known in advance. That makes them the cleanest possible
+test of trading on events. 159 announcements from 2018 to 2022, half Bitcoin and half Ether:
+
+| Rule | Held | Trades | Average after costs | Same rule on ordinary days | t | Smallest average that could be proven |
+|---|---|---|---|---|---|---|
+| Buy 24 hours before, sell just before | 24 h | 156 | -0.10% | -0.24% | -0.3 | 0.8% |
+| Buy after a strong rise | 24 h | 35 | -0.38% | -0.05% | -0.6 | 1.7% |
+| Buy after a strong rise | 72 h | 34 | -0.82% | 0.77% | -0.7 | 2.9% |
+| Buy after a strong fall | 24 h | 19 | -2.82% | 0.40% | -2.0 | 3.5% |
+| Buy after a strong fall | 72 h | 19 | -3.52% | 1.24% | -1.8 | 5.0% |
+| Always buy after it | 24 h | 156 | -0.33% | -0.18% | -0.8 | 1.0% |
+| Always buy after it | 72 h | 144 | -0.32% | 0.08% | -0.5 | 1.6% |
+
+**No rule made money, so none was tested on 2023 to 2025.** After a strong fall prices kept falling, if anything, but a long-only spot
+account cannot use that, and 19 trades prove little. The last column shows the limit of this test: an average gain below it would
+probably have been missed. Forecasts of economists were not available, so the surprise itself was not tested, only the first reaction.
+
+### Funding rates
+
+What holders of perpetual futures pay each other, as a sign of crowding. 21 variants, nine on validation, the same nine requirements:
+
+| Strategy | Parameters | Sharpe 2018–2022 | Sharpe 2023–2025 | Return | Largest fall | Alpha p | Deflated Sharpe | Trades | Failed requirements |
+|---|---|---|---|---|---|---|---|---|---|
+| `capitulation` | days 7, hold 3 | 0.80 | 1.06 | 23% | 5% | 0.04 | 0.06 | 13 | 1, 3, 4, 9 |
+| `crowding` | days 1, above 0.8 | 0.31 | 1.30 | 285% | 32% | 0.43 | 0.16 | 39 | 1, 2, 3, 4, 9 |
+| `crowding` | days 3, above 0.9 | 0.29 | 1.25 | 273% | 32% | 0.59 | 0.14 | 14 | 1, 2, 3, 4, 9 |
+| `capitulation` | days 7, hold 7 | 0.70 | 1.20 | 51% | 8% | 0.07 | 0.05 | 13 | 1, 2, 3, 4, 9 |
+| `crowding` | days 7, above 0.8 | 0.19 | 1.13 | 205% | 32% | 0.64 | 0.10 | 13 | 1, 2, 3, 4, 9 |
+| `capitulation` | days 7, hold 14 | 0.57 | 1.04 | 54% | 14% | 0.13 | 0.05 | 12 | 1, 2, 3, 4, 9 |
+| `unloved` | days 14, market 100 | 1.05 | 0.24 | -14% | 64% | 0.94 | 0.00 | 199 | 1, 2, 3, 5, 8, 9 |
+| `unloved` | days 7, market 100 | 1.15 | 0.22 | -18% | 73% | 0.93 | 0.00 | 251 | 1, 2, 3, 5, 6, 8, 9 |
+| `unloved` | days 3, market 100 | 1.19 | -0.15 | -58% | 72% | 0.99 | 0.00 | 303 | 1, 2, 3, 5, 6, 8, 9 |
+
+`unloved`, the coins with the lowest funding, looked good in 2018 to 2022 and lost money afterwards. `crowding` was mostly just holding
+Bitcoin, with less return. `capitulation` repeats the picture of `dip`: small, almost independent of Bitcoin, and only 13 trades in three
+years. That is not evidence of skill, but both buy after panic, and it is the one idea worth watching on paper.
+
+### What this means for the news-driven experiment
+
+`python run_bot.py event-testability` counts what the collected events contain. On 2027-01-02, of 555 events in the database of the
+running session, 229 were confirmed, 500 had an exact time, 27 were seen within an hour, 4 had a direction from the AI, none had a
+recorded market expectation, and **none had everything a testable hypothesis needs**. Part of the delay is the first import of old
+articles. Even with perfect events, a strategy that gains 1% per trade needs about 149 independent trades to be recognized. Seven days can
+only show that the machinery works, not that the strategy earns money.
+
 ## The most interesting candidate
 
 `dip` buys a sharp fall of a coin in a long uptrend and sells the recovery. It missed three requirements, fewer than any other round one
@@ -150,7 +201,7 @@ python -m revolut_x_trader.quant.report data/research/register attempts.csv tabl
 ```
 
 The first command may download for an hour or more. Price files are not in the repository. Round two adds `panic` to the search and the hourly file to
-the judge, as described at the top of both files.
+the judge, as described at the top of both files. Round three is `revolut_x_trader.quant.events` and `revolut_x_trader.quant.funding`.
 
 ## Known issues in the browser experiment
 

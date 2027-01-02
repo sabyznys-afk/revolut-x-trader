@@ -49,6 +49,11 @@ python run_bot.py dual-paper-start              # archives any previous session;
 python run_bot.py dual-paper-daemon --interval 300
 python run_bot.py dual-paper-runner-status      # NOT_RUNNING / WAITING_FOR_BROWSER_WORKER / RUNNING / ...
 python run_bot.py browser-worker-status
+python run_bot.py worker-prompt                 # the text to paste into Antigravity
+python run_bot.py research-pipeline             # where items stop between news and paper decision, and why
+python run_bot.py research-analyze --max 1      # let the local model judge a waiting event now
+python run_bot.py event-testability             # which collected events could support a real test
+python run_bot.py paper-reconcile               # old paper orders, cash and positions against each other
 python run_bot.py dual-paper-status
 python run_bot.py dual-paper-report
 python run_bot.py dual-paper-backtest

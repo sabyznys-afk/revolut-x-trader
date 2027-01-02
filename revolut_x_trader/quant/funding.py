@@ -144,7 +144,7 @@ def judge(daily: Path, source: Path, register: Path) -> dict[str, Any]:
     tried: dict[str, list[dict[str, Any]]] = {}
     for family, grid in GRID.items():
         tried[family] = [
-            trials.evaluate(register, family, FAMILIES[family], {"source": str(source), **dict(zip(grid, v))}, cut["development"], liquid["development"], CostModel(), "development", market="BTC")
+            trials.evaluate(register, family, FAMILIES[family], {"source": source.as_posix(), **dict(zip(grid, v))}, cut["development"], liquid["development"], CostModel(), "development", market="BTC")
             for v in product(*grid.values())
         ]
         counted[family] = len(tried[family])
