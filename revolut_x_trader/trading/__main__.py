@@ -69,6 +69,7 @@ def main() -> int:
     parser.add_argument("reason", nargs="?", default="")
     parser.add_argument("--config", type=Path, default=Path("config/platform.yaml"))
     parser.add_argument("--port", type=int, default=8790)
+    parser.add_argument("--accept-drawdown", action="store_true", help="release only: measure the fall from the highest value from now on")
     o = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     logging.getLogger("httpx").setLevel(logging.WARNING)
@@ -83,7 +84,7 @@ def main() -> int:
             killswitch.engage(config.folder, o.reason or "by the owner")
             print("ENGAGED: no new orders. Protective stop orders stay in place.")
         elif o.action == "release":
-            killswitch.release(config.folder, ask(f"Type {killswitch.CONFIRMATION}:"))
+            killswitch.release(config.folder, ask(f"Type {killswitch.CONFIRMATION}:"), o.accept_drawdown)
             print("released")
         elif o.action == "sell-all":
             return sell_all(config)

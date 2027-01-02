@@ -66,13 +66,15 @@ than in an unlimited backtest, and so are losses.
 
 ## Emergency stop
 
-Any of these blocks new purchases at once, in both modes:
+Any of these blocks every new order at once:
 
 - the red button in the terminal
-- `python -m revolut_x_trader.trading.killswitch engage --folder data/platform/paper`
+- `python -m revolut_x_trader.trading stop`, or without the rest of the program
+  `python -m revolut_x_trader.trading.killswitch engage --folder data/platform/paper`
 - creating a file named `TRADING_STOP` in that folder
 
-Stops that already wait at the exchange stay there. To also sell everything, use `sell-all`. Only `release` ends the stop.
+Stops that already wait at the exchange stay there. To also sell everything, use `sell-all`. Only `release` ends the stop. If it was
+the largest allowed fall that engaged it, use `release --accept-drawdown`; otherwise it engages again in the next cycle.
 
 ## Connecting a Revolut X account
 
