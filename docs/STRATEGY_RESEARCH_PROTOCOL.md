@@ -75,3 +75,9 @@ losing money. A finalist is rejected if it loses money after costs or does not b
     be clean.
   - `blend`, on daily bars: equal parts of the first-ranked variant of several families. Two variants: all ten families, and the
     families whose median alpha t-value on development data is above 1. Validation results play no part in the choice of members.
+- 2027-01-02, after round one and before the validation of round two: an independent review confirmed the engine and the verdict, and
+  measured how strict the requirements are. A strategy needs a true Sharpe ratio of about 2.75 for an even chance to pass and about 3.25
+  for 80%. A real but ordinary advantage (Sharpe ratio 1 to 2) would almost always be rejected, mainly because requirement 3 applies the
+  number and spread of the development attempts to a separate period. "No edge demonstrated" therefore does not mean "no edge exists".
+  The thresholds stay as they are, because the results are known. A future protocol should deflate by the number of validated variants,
+  use requirement 4 only as a diagnosis (it rejects families whose variants are all equally good), and average over rebalancing days.

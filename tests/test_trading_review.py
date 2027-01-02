@@ -248,3 +248,49 @@ def test_a_coin_is_not_bought_back_after_its_stop(tmp_path: Path) -> None:
     market.seconds += 3 * 86_400
     r.cycle()
     assert not r.store.issues("unprotected")
+
+
+class Crash(BaseException):
+    pass
+
+
+def test_a_crash_at_any_moment_of_a_purchase_leaves_books_and_account_equal(tmp_path: Path) -> None:
+    places = [("store", n) for n in ("add_decision", "add_order", "update_order", "add_fill")] + [("broker", n) for n in ("place", "fills")]
+    crashed = 0
+    for number in range(40):
+        folder = tmp_path / str(number)
+        folder.mkdir()
+        d, calls = Desks(folder), [0]
+
+        def arm(target: Any, name: str, limit: int = number, calls: list[int] = calls) -> None:
+            real = getattr(target, name)
+
+            def wrapper(*a: Any, **k: Any) -> Any:
+                calls[0] += 1
+                if calls[0] == 2 * limit + 1:
+                    raise Crash
+                answer = real(*a, **k)
+                calls[0] += 1
+                if calls[0] == 2 * limit + 2 and limit % 2:
+                    raise Crash
+                return answer
+
+            setattr(target, name, wrapper)
+
+        for part, name in places:
+            arm(getattr(d, part), name)
+        try:
+            d.buy()
+        except Crash:
+            crashed += 1
+        d.restart()
+        d.market.seconds += 600
+        d.desk.sync()
+        d.buy()  # the loop repeats the same decision
+        d.desk.protect(BTC, 1)
+        d.desk.reconcile()
+        balances = d.broker.balances()
+        held = d.store.holding(BTC).quantity
+        assert held in (0, D("0.02")) and held == (balances["BTC"].total if "BTC" in balances else 0), number
+        assert d.desk.cash() == balances["EUR"].total and not d.store.issues() and stops(d) == held, number
+    assert crashed >= 8
