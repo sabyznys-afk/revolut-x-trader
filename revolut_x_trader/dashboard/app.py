@@ -2,9 +2,10 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
+from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 
@@ -54,6 +55,18 @@ def create_app(config: Optional[AppConfig] = None) -> FastAPI:
     app.state.risk = risk
     app.state.orch = orch
     app.state.dual_paper = dual_paper
+
+    @app.middleware("http")
+    async def only_from_this_dashboard(request: Request, call_next: Any) -> Response:
+        """Other web pages in the same browser can send requests here too; they must not press any button."""
+        host = request.headers.get("host", "")
+        origin = request.headers.get("origin")
+        foreign = (origin is not None and urlsplit(origin).netloc != host) or request.headers.get("sec-fetch-site") in ("cross-site", "same-site")
+        known = urlsplit(f"//{host}").hostname in {"127.0.0.1", "localhost", cfg.dashboard.host}
+        if request.method not in ("GET", "HEAD") and (foreign or not known):
+            return JSONResponse({"detail": "Only the dashboard itself may change anything."}, status_code=403)
+        response: Response = await call_next(request)
+        return response
 
     def _system_status() -> dict[str, Any]:
         stopped, stop_reason = risk.is_emergency_stopped()

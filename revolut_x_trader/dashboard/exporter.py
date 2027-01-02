@@ -19,7 +19,8 @@ from revolut_x_trader.models import utc_now_iso
 from revolut_x_trader.risk.guardrails import RiskManager
 from revolut_x_trader.storage.db import Database
 
-_WIN_PATH_RE = re.compile(r"[A-Za-z]:\\[^\s\"']+")
+# A drive path with either slash. Folder names may contain spaces; "https://" is no drive because a letter precedes its last one.
+_WIN_PATH_RE = re.compile(r"""(?<![A-Za-z])[A-Za-z]:[\\/](?:[^\\/\s"']+(?: [^\\/\s"']+)*[\\/])*[^\s"']*""")
 _UNIX_HOME_RE = re.compile(r"/(?:home|Users)/[^\s\"']+")
 
 

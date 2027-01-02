@@ -160,7 +160,7 @@ def test_small_account_records_why_it_skips_and_is_not_funded_by_the_large_one(t
 def test_dashboard_view_shows_reasoning_and_the_export_leaks_no_local_paths(tmp_path):
     dual, db, _, _ = _open_position(tmp_path)
     cfg = dual.config
-    client = TestClient(create_app(cfg))
+    client = TestClient(create_app(cfg), base_url="http://127.0.0.1")
     view = client.get("/api/intelligence-view").json()
     entry = view["journal"][0]
     assert entry["asset_comparison"] and entry["counter_thesis"] and len(entry["scenarios"]) == 3

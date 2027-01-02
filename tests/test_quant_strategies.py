@@ -13,6 +13,7 @@ CASES: list[tuple[Callable[..., np.ndarray], dict[str, Any]]] = [
     (st.trend, {}), (st.breakout, {"market": 50}), (st.momentum, {"skip": 2, "offset": 3}), (st.volume_momentum, {"surge": 1.0}),
     (st.dip, {"below": 30}), (st.relative_value, {"z": 1.0}), (st.calm, {"market": 0}), (st.timing, {}),
     (st.weekday, {"days": (0, 4), "trend_days": 20}), (st.learned, {"refit": 30}),
+    (st.panic, {"sigmas": 1.0, "fall_hours": 48, "trend_days": 20}), (st.blend, {"members": [["timing", {}], ["momentum", {"skip": 2}]]}),
 ]
 
 
@@ -37,3 +38,24 @@ def test_family(build: Callable[..., np.ndarray], params: dict[str, Any]) -> Non
     assert not (np.nan_to_num(w) * ~ok).any()
     assert np.nansum(w, axis=1).max() <= 1 + 1e-9 and np.nanmin(w) >= 0
     assert len(run(b, w, FlatCosts(20)).trips) > 0  # the test market is random: it must trade, not earn
+
+
+def test_panic_on_hourly_bars_buys_the_crash_and_leaves_on_time() -> None:
+    rows, hour = 1500, DAY_MS // 24
+    rng = np.random.default_rng(5)
+    step = rng.normal(0, 0.005, (rows, 3))
+    step[1000:1006, 1] = -0.04  # one coin loses a fifth within six hours
+    c = 100 * np.exp(np.cumsum(step, axis=0))
+    o = np.vstack([c[:1], c[:-1]])
+    b = Bars(("BTC", "ETH", "X"), np.arange(rows) * hour, hour, o, np.fmax(o, c), np.fmin(o, c), c, np.full(c.shape, 1e6))
+    ok = np.ones(c.shape, dtype=bool)
+    w = st.panic(b, ok, fall_hours=6, sigmas=5.0, hold_hours=24)
+    held = np.flatnonzero(w[:, 1])
+    assert not w[:, [0, 2]].any() and 1000 < held[0] <= 1005 and 24 <= len(held) <= 34 and len(held) == held[-1] - held[0] + 1
+    assert look_ahead(st.panic, b, ok, {"fall_hours": 6, "sigmas": 5.0, "hold_hours": 24}, range(990, 1060, 3)) == []
+
+
+def test_a_blend_is_the_average_of_its_members() -> None:
+    b, ok = market()
+    w = st.blend(b, ok, [["timing", {}], ["dip", {"below": 30}]])
+    assert np.allclose(w, (st.timing(b, ok) + st.dip(b, ok, below=30)) / 2 * ok)

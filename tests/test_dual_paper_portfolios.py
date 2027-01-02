@@ -162,7 +162,7 @@ def test_10_to_11_restart_persistence_and_isolated_reset(tmp_path):
 def test_dashboard_dual_paper_endpoints_and_reset_confirmation(tmp_path):
     cfg, _, _, _ = _make_engine(tmp_path)
     app = create_app(cfg)
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1")
 
     r = client.get("/api/dual-paper")
     assert r.status_code == 200

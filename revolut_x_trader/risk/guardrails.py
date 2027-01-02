@@ -1,3 +1,4 @@
+import math
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -134,6 +135,16 @@ class RiskManager:
             max_price_age = self.config.paper_risk_limits.max_price_age_seconds
             cooldown = self.config.paper_risk_limits.duplicate_order_cooldown_seconds
 
+        # Every comparison with NaN is false, so an unusable number would slip through all the limits below.
+        checked.append("finite_numbers")
+        numbers = [proposal.entry_price, proposal.trade_size_quote, proposal.trade_size_base, proposal.expected_fees, proposal.expected_risk_reward,
+                   portfolio.cash_quote_usd, portfolio.total_exposure_usd, portfolio.realized_pnl_today_usd]
+        if snapshot is not None:
+            numbers += [snapshot.last_price, snapshot.spread_pct or 0.0]
+        if not all(math.isfinite(n) for n in numbers):
+            reasons.append("A price, size or balance is not a usable number.")
+            return RiskDecision(approved=False, reasons=reasons, checked_rules=checked)
+
         # 7. Pair whitelist
         checked.append("allowed_pair")
         approved = {*self.config.allowed_pairs, *Universe(self.config, self.db).active_pairs()}
@@ -154,11 +165,15 @@ class RiskManager:
                 age_sec = (datetime.now(timezone.utc) - snap_dt).total_seconds()
                 if age_sec > max_price_age:
                     reasons.append(f"Stale price snapshot ({age_sec:.1f}s > {max_price_age}s limit).")
+                elif age_sec < -60:
+                    reasons.append(f"Price snapshot lies {-age_sec:.0f}s in the future; cannot verify its freshness.")
             except Exception:
                 reasons.append("Invalid snapshot timestamp; cannot verify price freshness.")
 
             # 9. Spread & slippage checks
             checked.append("spread_and_slippage")
+            if snapshot.spread_pct is None and mode == "LIVE":
+                reasons.append("The spread is unknown.")
             if snapshot.spread_pct is not None and snapshot.spread_pct > max_spread:
                 reasons.append(f"Spread {snapshot.spread_pct:.3f}% exceeds max {max_spread:.3f}%.")
             if snapshot.last_price > 0 and proposal.entry_price > 0:

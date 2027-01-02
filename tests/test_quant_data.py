@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from revolut_x_trader.quant import data
-from revolut_x_trader.quant.bars import DAY_MS, Bars, save_bars
+from revolut_x_trader.quant.bars import DAY_MS, Bars
 
 T0 = 1_600_041_600_000 // DAY_MS * DAY_MS
 
@@ -57,8 +57,8 @@ def test_the_final_year_stays_sealed_under_any_file_name(tmp_path: Path) -> None
     start = data.SEAL_MS - 5 * DAY_MS
     r = rows(list(range(10)))
     r[:, 0] += start - T0
-    save_bars(tmp_path / "harmless.npz", data.assemble({"BTC": r}, DAY_MS, start, start + 10 * DAY_MS))
-    save_bars(tmp_path / "old.npz", data.assemble({"BTC": r}, DAY_MS, start, data.SEAL_MS))
+    data.assemble({"BTC": r}, DAY_MS, start, start + 10 * DAY_MS).save(tmp_path / "harmless.npz")
+    data.assemble({"BTC": r}, DAY_MS, start, data.SEAL_MS).save(tmp_path / "old.npz")
     with pytest.raises(data.SealedError):
         data.load(tmp_path / "harmless.npz")
     assert len(data.load(tmp_path / "harmless.npz", unseal=True)) == 10 and len(data.load(tmp_path / "old.npz")) == 5

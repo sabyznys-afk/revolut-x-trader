@@ -581,7 +581,7 @@ def test_18_and_19_session_runner_persistence_no_live_orders_and_dashboard_api(t
 
     # Dashboard /api/macro-intelligence + sanitized static export
     app = create_app(cfg)
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1")
     r = client.get("/api/macro-intelligence")
     assert r.status_code == 200
     body = r.json()

@@ -10,7 +10,7 @@ def test_dashboard_endpoints_and_locks(tmp_path):
     cfg.storage.emergency_stop_file = str(tmp_path / "EMERGENCY_STOP")
     cfg.browser.queue_dir = str(tmp_path / "queue")
     app = create_app(cfg)
-    client = TestClient(app)
+    client = TestClient(app, base_url="http://127.0.0.1")
 
     assert client.get("/").status_code == 200
     assert client.get("/api/status").status_code == 200
