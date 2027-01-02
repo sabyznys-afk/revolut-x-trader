@@ -17,6 +17,7 @@ import argparse
 import json
 import logging
 import sys
+import time
 from pathlib import Path
 
 from revolut_x_trader.exchange.broker import RevolutXBroker
@@ -45,22 +46,36 @@ def status(config: runner.Config) -> None:
         print(f"PROBLEM {i.kind} {i.subject}: {i.detail}")
 
 
-def sell_all(config: runner.Config) -> int:
+def sell_all(config: runner.Config, tries: int = 24, pause: float = 5.0) -> int:
     if ask("Sell everything this program holds, at the market? Type SELL:") != "SELL":
         print("nothing was sold")
         return 1
+    config.folder.mkdir(parents=True, exist_ok=True)
     killswitch.engage(config.folder, "the owner sells everything")
-    with runner.only_one(config.folder):
-        market = RevolutXMarketData(RevolutXClient())
-        store, broker = runner.open_account(config, market)
-        r = runner.Runner(config, market, store, broker)
-        r.desk.sync()
-        prices, left = r.prices(), 0
-        for p in store.positions():
-            order = r.desk.leave(p.symbol, p.quantity, r.desk.now(), prices, "owner", "sell-all", by_owner=True)
-            print(f"{p.symbol}: {order.state.value if order else 'not sold, see status'}")
-            left += order is None or order.filled < order.intent.quantity
-        return 1 if left else 0
+    request = config.folder / runner.SELL_ALL
+    request.write_text("requested by the owner", "utf-8")
+    print("Emergency stop engaged. Selling ...")
+    try:
+        with runner.only_one(config.folder):
+            market = RevolutXMarketData(RevolutXClient())
+            r = runner.Runner(config, market, *runner.open_account(config, market, only_to_sell=True))
+            for _ in range(tries):
+                for problem in r.cycle()["problems"]:
+                    print("problem:", problem)
+                if not request.exists():
+                    break
+                time.sleep(pause)
+    except runner.AlreadyRunning:
+        print("The running loop does it in its next cycles.")
+        for _ in range(tries * 2):
+            if not request.exists():
+                break
+            time.sleep(pause)
+    if request.exists():
+        print("NOT finished. The loop keeps trying while it runs; look at the status and at your account.")
+        return 1
+    print("Everything is sold. The emergency stop stays engaged until you release it.")
+    return 0
 
 
 def main() -> int:

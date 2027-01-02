@@ -77,13 +77,13 @@ def d(tmp_path: Path) -> Desks:
 def test_buy_protect_sell_and_the_books_agree_with_the_account(d: Desks) -> None:
     order = d.buy()
     assert order.state is OrderState.FILLED and order.settled
-    d.desk.protect(BTC, 1, d.prices)
+    d.desk.protect(BTC, 1)
     (position,) = d.store.positions(d.prices)
     assert position.protected == position.quantity == D("0.02") and position.stop_price == D(47_000)
-    d.desk.protect(BTC, 1, d.prices)
+    d.desk.protect(BTC, 1)
     assert d.store.count_stops(BTC) == 1  # already covered: nothing new is sent
     d.market.mid = D(52_000)
-    assert d.desk.leave(BTC, D(1), 2, d.prices, "s", "signal over").state is OrderState.FILLED
+    assert d.desk.leave(BTC, D(1), 2, "s", "signal over").state is OrderState.FILLED
     (trade,) = d.store.closed_trades()
     expected = D("0.02") * (51_995 - 50_005) - D("0.0009") * D("0.02") * (51_995 + 50_005)
     assert trade.result == expected
@@ -113,7 +113,7 @@ def test_a_lost_answer_blocks_the_pair_until_the_order_was_looked_up(d: Desks, a
     order = d.buy()
     assert order.state is OrderState.SUBMITTING and not order.settled
     assert d.buy("b") is None and len(sent) == 1
-    assert "unknown outcome" in d.store.decisions()[0].refusals[0]
+    assert "not in the books yet" in d.store.decisions()[0].refusals[0]
     d.restart()  # also after a crash at this point
     d.desk.sync()
     after = d.store.order(order.id)
@@ -145,7 +145,7 @@ def test_partial_fills_are_booked_and_the_rest_is_cancelled(d: Desks) -> None:
     order = d.buy(quantity=D("0.0150"))
     assert order.state is OrderState.FILLED
     assert d.buy("rest") is None  # a holding without a stop uses up the whole risk budget
-    d.desk.protect(BTC, 1, d.prices)
+    d.desk.protect(BTC, 1)
     resting = d.buy("rest", quantity=D("0.0100"), limit_price=D(49_900), immediate_or_cancel=False)
     assert resting.state is OrderState.NEW and d.desk.cash() < 10_000 - 499
     d.broker.advance()
@@ -164,7 +164,7 @@ def test_partial_fills_are_booked_and_the_rest_is_cancelled(d: Desks) -> None:
 
 def test_a_stop_fires_on_a_low_between_two_checks_and_never_sells_better_than_its_price(d: Desks) -> None:
     d.buy()
-    d.desk.protect(BTC, 1, d.prices)
+    d.desk.protect(BTC, 1)
     d.market.seconds += 600
     d.market.low = D(46_500)  # the market fell through the stop and came back
     d.broker.advance()
@@ -177,7 +177,7 @@ def test_a_stop_fires_on_a_low_between_two_checks_and_never_sells_better_than_it
 
 def test_a_low_from_before_the_stop_does_not_count(d: Desks) -> None:
     d.buy()
-    d.desk.protect(BTC, 1, d.prices)
+    d.desk.protect(BTC, 1)
     d.market.low = D(46_500)
     d.market.seconds += 20
     d.broker.advance()
@@ -188,8 +188,8 @@ def test_emergency_stop_blocks_everything_but_the_owners_sale(d: Desks) -> None:
     d.buy()
     killswitch.engage(d.folder, "test")
     assert d.buy("b") is None and "emergency stop" in d.store.decisions()[0].refusals[-1]
-    assert d.desk.leave(BTC, D(1), 2, d.prices, "s", "signal") is None
-    assert d.desk.leave(BTC, D(1), 3, d.prices, "s", "owner", by_owner=True).state is OrderState.FILLED
+    assert d.desk.leave(BTC, D(1), 2, "s", "signal") is None
+    assert d.desk.leave(BTC, D(1), 3, "s", "owner", by_owner=True).state is OrderState.FILLED
 
 
 def test_the_maximum_drawdown_engages_the_emergency_stop(d: Desks) -> None:

@@ -77,9 +77,9 @@ def status(folder: str | os.PathLike[str]) -> tuple[bool, str]:
     return True, "engaged, no reason recorded"
 
 
-def allows(folder: str | os.PathLike[str], *, reduces_holding: bool, requested_by_owner: bool) -> bool:
-    """Ask this immediately before sending any order."""
-    return not is_engaged(folder) or (reduces_holding is True and requested_by_owner is True)
+def allows(folder: str | os.PathLike[str], *, reduces_holding: bool, requested_by_owner: bool, protective: bool = False) -> bool:
+    """Ask this immediately before sending any order. `protective`: a stop order, or the sale that replaces one."""
+    return not is_engaged(folder) or (reduces_holding is True and (requested_by_owner is True or protective is True))
 
 
 def _now() -> str:

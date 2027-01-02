@@ -28,6 +28,11 @@ def cheat(bars: Bars, tradable: np.ndarray) -> np.ndarray:
     return np.where(bars.close < np.vstack([bars.close[1:], bars.close[-1:]]), 1 / 3, 0.0)
 
 
+def weekly_cheat(bars: Bars, tradable: np.ndarray) -> np.ndarray:
+    ahead = np.vstack([bars.close[7:], np.repeat(bars.close[-1:], 7, axis=0)])
+    return sg.every(np.where(ahead > bars.close, 1 / 3, 0.0), bars.time, bars.step_ms, 7)
+
+
 def outsider(bars: Bars, tradable: np.ndarray) -> np.ndarray:
     return np.full(bars.close.shape, 1 / 3)
 
@@ -38,6 +43,8 @@ def test_each_attempt_is_written_down_once(tmp_path: Path) -> None:
     again = trials.evaluate(tmp_path, "trend", trend, {"days": 20}, b, ok, FlatCosts(20), "development")
     trials.evaluate(tmp_path, "trend", trend, {"days": 50}, b, ok, FlatCosts(20), "development")
     assert again == first and len(trials.registered(tmp_path, "development")) == 2
+    dearer = trials.evaluate(tmp_path / "other", "trend", trend, {"days": 20}, b, ok, FlatCosts(200), "development")
+    assert dearer["key"] != first["key"] and dearer["performance"]["total_return"] < first["performance"]["total_return"]
     assert first["costs_x3"]["total_return"] < first["costs_x2"]["total_return"] < first["performance"]["total_return"]
     days, returns, held = trials.matrix(tmp_path, trials.registered(tmp_path, "development"))
     assert returns.shape == (len(days), 2) and len(held) == len(days) == 730
@@ -47,6 +54,8 @@ def test_a_strategy_that_looks_ahead_or_leaves_the_universe_is_refused(tmp_path:
     b, ok = market()
     with pytest.raises(ValueError, match="looks ahead"):
         trials.evaluate(tmp_path, "x", cheat, {}, b, ok, FlatCosts(20), "development")
+    with pytest.raises(ValueError, match="looks ahead"):
+        trials.evaluate(tmp_path, "x", weekly_cheat, {}, b, ok, FlatCosts(20), "development")
     ok[:, 2] = False
     with pytest.raises(ValueError, match="universe"):
         trials.evaluate(tmp_path, "x", outsider, {}, b, ok, FlatCosts(20), "development")

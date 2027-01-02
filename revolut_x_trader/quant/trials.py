@@ -41,6 +41,14 @@ class Scaled:
         return self.costs.one_way_bps(symbols, order_value_quote, daily_volume_quote) * self.factor
 
 
+def _code() -> bytes:
+    """Everything a result depends on besides the strategy itself, so that a changed engine cannot return an old result."""
+    here = Path(__file__).parent
+    engine = b"".join((here / name).read_bytes() for name in ("backtest.py", "signals.py", "stats.py", "costs.py", "trials.py"))
+    helpers = (here / "strategies.py").read_bytes().split(b"def trend(")[0]  # shared by all families
+    return (engine + helpers).replace(b"\r\n", b"\n")
+
+
 def fingerprint(bars: Bars, tradable: np.ndarray) -> str:
     h = hashlib.sha256("|".join(bars.symbols).encode())
     for x in (bars.time, bars.open, bars.high, bars.low, bars.close, bars.volume, tradable):
@@ -86,18 +94,21 @@ def evaluate(
         name = f"{family}/{build.__name__}"
         if frozen is None or [name, params] not in [[x["name"], x["params"]] for x in json.loads(frozen.read_text("utf-8"))]:
             raise PermissionError("the final period opens only for a variant in the frozen list of finalists")
-    source = hashlib.sha256(inspect.getsource(build).encode()).hexdigest()[:16]
+    source = hashlib.sha256(inspect.getsource(build).encode() + _code()).hexdigest()[:16]
     about = {"family": family, "strategy": build.__name__, "params": params, "stage": stage, "source": source,
-             "data": fingerprint(bars, tradable), "capital": capital, "band": band}
+             "data": fingerprint(bars, tradable), "capital": capital, "band": band, "costs": repr(costs)}
     key = hashlib.sha256(json.dumps(about, sort_keys=True).encode()).hexdigest()[:20]
     path = folder / stage / re.sub(r"\W+", "-", family) / f"{key}.json"
     if path.exists():
         known: dict[str, Any] = json.loads(path.read_text("utf-8"))
         return known
-    rows = np.linspace(len(bars.time) // 2, len(bars.time) - 2, 4).astype(int)
+    weights = build(bars, tradable, **params)
+    # Only rows with a decision prove anything: between two weekly decisions every row is "no change", with or without hindsight.
+    decided = np.flatnonzero(np.isfinite(weights).any(axis=1))
+    decided = decided[(decided >= len(bars.time) // 2) & (decided < len(bars.time) - 1)]
+    rows = decided[np.linspace(0, len(decided) - 1, 4).astype(int)] if len(decided) else decided
     if wrong := look_ahead(build, bars, tradable, params, [int(r) for r in rows]):
         raise ValueError(f"looks ahead at rows {wrong}")
-    weights = build(bars, tradable, **params)
     if (np.nan_to_num(weights) * ~tradable > 1e-12).any():
         raise ValueError("wants a coin that was not in the tradable universe at that time")
     base = run(bars, weights, costs, capital=capital, band=band)

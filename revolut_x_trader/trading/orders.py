@@ -67,6 +67,13 @@ class Desk:
         losses = risk.loss_state(points, trades, self.limits, now, killswitch.drawdown_accepted_ms(self.folder))
         return replace(view, day_start_equity=losses.day_start_equity, peak_equity=losses.peak_equity, consecutive_losses=losses.consecutive_losses)
 
+    def _exit_view(self, symbol: str) -> AccountView:
+        """All that is needed to judge a sale. It depends on no price, no other coin and no history, so that none of them can block an exit."""
+        p = self.store.holding(symbol)
+        held = {symbol: PositionView(symbol, p.quantity, p.average_price, p.average_price)} if p.quantity > 0 else {}
+        waiting = tuple(replace(o.intent, quantity=o.remaining) for o in self.store.open_orders() if o.remaining > 0)
+        return AccountView(self.currency, ZERO, held, waiting, ZERO, ZERO, 0, 0, self.now(), not self.store.issues())
+
     def measure(self, prices: dict[str, Decimal]) -> AccountView:
         """Stores the value of the account and engages the emergency stop at the maximum drawdown."""
         view = self.account(prices)
@@ -77,6 +84,9 @@ class Desk:
     def reconcile(self) -> None:
         """The exchange must hold at least what the books say. More is fine: the owner may have other money there."""
         now, balances = self.now(), self.broker.balances()
+        for issue in self.store.issues("unprotected"):
+            if self.sellable(issue.subject) == 0:
+                self.store.resolve_issue("unprotected", issue.subject, "the holding is gone", now)
         wanted = {s.split("-")[0]: self.store.holding(s).quantity for s in self.store.symbols()}
         flow = sum((self.store.holding(s).cash_flow for s in self.store.symbols()), ZERO)
         wanted[self.currency] = self.start_capital + flow
@@ -90,19 +100,29 @@ class Desk:
             else:
                 self.store.resolve_issue("balance", currency, "the account covers the books again", now)
 
+    def sellable(self, symbol: str) -> Decimal:
+        """What can be sold of the holding. A rest that is too small for the exchange counts as nothing."""
+        held, rules = self.store.holding(symbol), self.market.rules(symbol)
+        quantity = rules.quantity(held.quantity)
+        return quantity if quantity >= rules.min_base and quantity * held.average_price >= rules.min_quote else ZERO
+
+    def unbooked(self, symbol: Optional[str] = None) -> list[str]:
+        """Orders that may have moved money or coins the books do not know about yet."""
+        return [o.id for o in self.store.unsettled(symbol) if o.state is OrderState.SUBMITTING or o.state.final]
+
     # ---- orders -----------------------------------------------------------------------------------------------------
-    def submit(self, intent: OrderIntent, prices: dict[str, Decimal], by_owner: bool = False) -> Optional[StoredOrder]:
+    def submit(self, intent: OrderIntent, prices: dict[str, Decimal], by_owner: bool = False, protective: bool = False) -> Optional[StoredOrder]:
         """Returns the stored order, or None if it was refused. The reason is in the decisions."""
         store = self.store
         if existing := store.order(intent.client_order_id):
             return existing
-        lost = [o.id for o in store.unsettled(intent.symbol) if o.state is OrderState.SUBMITTING]
-        if lost:
-            store.add_decision(intent, self.now(), ZERO, False, [f"an earlier order in this pair has an unknown outcome: {', '.join(lost)}"])
+        open_ends = self.unbooked(None if intent.side is Side.BUY else intent.symbol)
+        if open_ends:
+            store.add_decision(intent, self.now(), ZERO, False, [f"the outcome of an earlier order is not in the books yet: {', '.join(open_ends)}"])
             return None
         rules = book = ticker = None
         try:
-            rules, account = self.market.rules(intent.symbol), self.account(prices)
+            rules, account = self.market.rules(intent.symbol), self.account(prices) if intent.side is Side.BUY else self._exit_view(intent.symbol)
             if intent.side is Side.BUY:
                 ticker = self.market.ticker(intent.symbol)
             if intent.kind is not OrderKind.MARKET:
@@ -113,7 +133,7 @@ class Desk:
         now = self.now()
         verdict = self.gate.check(intent, replace(account, time_ms=now), book, ticker, rules, self.limits, now)
         reasons = list(verdict.reasons)
-        allowed = killswitch.allows(self.folder, reduces_holding=intent.side is Side.SELL, requested_by_owner=by_owner)
+        allowed = killswitch.allows(self.folder, reduces_holding=intent.side is Side.SELL, requested_by_owner=by_owner, protective=protective)
         if not allowed:
             reasons.append(f"emergency stop: {killswitch.status(self.folder)[1]}")
         intent = replace(intent, quantity=verdict.quantity) if verdict.approved else intent
@@ -128,12 +148,17 @@ class Desk:
         except sqlite3.IntegrityError:
             return store.order(intent.client_order_id)  # another process was faster
         try:
-            self._apply(intent.client_order_id, self.broker.place(intent))
+            update = self.broker.place(intent)
         except (OrderRejected, AuthenticationFailed, ExchangeUnavailable) as error:
             store.update_order(intent.client_order_id, self.now(), "not accepted", str(error), state=OrderState.REJECTED, reject_reason=str(error)[:300], settled=1)
         except Exception as error:  # noqa: BLE001 - whatever happened, the order may exist
             log.warning("outcome of order %s unknown: %s", intent.client_order_id, error)
             store.update_order(intent.client_order_id, self.now(), "outcome unknown", f"{type(error).__name__}: {error}"[:300])
+        else:
+            try:
+                self._apply(intent.client_order_id, update)
+            except Exception as error:  # noqa: BLE001 - the order exists; sync finishes what is missing
+                log.warning("order %s is not completely in the books yet: %s", intent.client_order_id, error)
         return store.order(intent.client_order_id)
 
     def _apply(self, client_order_id: str, update: OrderUpdate) -> None:
@@ -169,7 +194,7 @@ class Desk:
                         self._apply(o.id, found)
                     else:
                         self.store.update_order(o.id, self.now(), "does not exist", state=OrderState.REJECTED, reject_reason="never reached the exchange", settled=1)
-            except BrokerError as error:
+            except (BrokerError, ValueError) as error:
                 log.warning("order %s not updated: %s", o.id, error)
 
     def cancel(self, order: StoredOrder) -> bool:
@@ -178,41 +203,52 @@ class Desk:
             try:
                 self.broker.cancel(order.venue_order_id)
                 self._apply(order.id, self.broker.order(order.venue_order_id))
-            except BrokerError as error:
+            except (BrokerError, ValueError) as error:
                 log.warning("order %s not cancelled: %s", order.id, error)
         after = self.store.order(order.id)
         return after is not None and after.settled
 
-    def protect(self, symbol: str, decision_ms: int, prices: dict[str, Decimal]) -> None:
-        """Keeps one stop order at the exchange that covers the whole holding, at the stop price planned with the purchase."""
-        held, rules = self.store.holding(symbol), self.market.rules(symbol)
-        quantity = rules.quantity(held.quantity)
-        working = [o for o in self.store.unsettled(symbol) if not o.state.final]
+    def protect(self, symbol: str, decision_ms: int) -> None:
+        """Keeps one stop order at the exchange that covers the whole holding, at the stop price planned with the purchase.
+
+        Working stops are only cancelled once it is certain that their replacement makes sense.
+        """
+        now, quantity = self.now(), self.sellable(symbol)
+        if quantity == 0 or self.unbooked(symbol):
+            return
+        working = self.store.unsettled(symbol)
         stops = [o for o in working if o.intent.kind is OrderKind.STOP]
-        if quantity < rules.min_base or any(o not in stops for o in working) or sum((o.remaining for o in stops), ZERO) == quantity:
+        if len(stops) < len(working) or sum((o.remaining for o in stops), ZERO) == quantity:
             return
-        planned = [p for p in (e.intent.stop_price for e in map(self.store.order, held.entries) if e) if p]
-        if not planned or not all(self.cancel(o) for o in stops):
-            return
-        now = self.now()
-        order = self.submit(OrderIntent(
-            self.order_id("protect", symbol, decision_ms, f"stop{self.store.count_stops(symbol)}"), symbol, Side.SELL, OrderKind.STOP,
-            rules.quantity(self.store.holding(symbol).quantity), "protect", "protective stop", now, trigger_price=rules.price(max(planned), Side.SELL)), prices)
+        planned = [p for p in (e.intent.stop_price for e in map(self.store.order, self.store.holding(symbol).entries) if e) if p]
+        order = None
+        try:
+            trigger = self.market.rules(symbol).price(max(planned), Side.SELL)
+            if self.market.book(symbol).bids[0].price <= trigger:  # too late for a stop order: do what it would have done
+                order = self.leave(symbol, quantity, decision_ms, "protect", "the price is below the planned stop", protective=True)
+            elif all([self.cancel(o) for o in stops]):
+                quantity = self.sellable(symbol)  # a stop may have sold something while it was cancelled
+                if quantity == 0:
+                    return
+                order = self.submit(OrderIntent(
+                    self.order_id("protect", symbol, decision_ms, f"stop{self.store.count_stops(symbol)}"), symbol, Side.SELL, OrderKind.STOP,
+                    quantity, "protect", "protective stop", now, trigger_price=trigger), {}, protective=True)
+        except (BrokerError, IndexError, ValueError) as error:
+            log.warning("%s not protected: %s", symbol, error)
         if order is None or order.state is OrderState.REJECTED:
             self.store.open_issue("unprotected", symbol, "no stop order could be placed", now)
         else:
             self.store.resolve_issue("unprotected", symbol, "stop placed", now)
 
-    def leave(self, symbol: str, quantity: Decimal, decision_ms: int, prices: dict[str, Decimal], strategy: str, reason: str, by_owner: bool = False) -> Optional[StoredOrder]:
-        """Sells at the market. The stop goes first, because it reserves the coins."""
-        for o in self.store.unsettled(symbol):
-            if not o.state.final and not self.cancel(o):
-                return None
-        rules = self.market.rules(symbol)
-        quantity = rules.quantity(min(quantity, self.store.holding(symbol).quantity))
+    def leave(self, symbol: str, quantity: Decimal, decision_ms: int, strategy: str, reason: str, by_owner: bool = False, protective: bool = False) -> Optional[StoredOrder]:
+        """Sells at the market. The stop goes first, because it reserves the coins; so first make sure that the sale will be allowed."""
+        if self.unbooked(symbol) or not killswitch.allows(self.folder, reduces_holding=True, requested_by_owner=by_owner, protective=protective):
+            return None
+        if not all([self.cancel(o) for o in self.store.unsettled(symbol)]):
+            return None
+        rules, rest = self.market.rules(symbol), self.sellable(symbol)
+        quantity = min(rules.quantity(quantity), rest)
         if quantity < rules.min_base:
             return None
         return self.submit(OrderIntent(self.order_id(strategy, symbol, decision_ms, f"sell{self.store.count_stops(symbol)}"), symbol, Side.SELL, OrderKind.MARKET, quantity,
-                                       strategy, reason, self.now()), prices, by_owner)
-
-
+                                       strategy, reason, self.now()), {}, by_owner, protective)

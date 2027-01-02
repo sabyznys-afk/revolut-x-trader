@@ -37,6 +37,10 @@ HISTORY_DAYS = 400
 TRY_FOR_MS = 6 * 3_600_000  # after that, a decision is too old to open a position
 TRY_EVERY_MS = 10 * 60_000
 BAND = Decimal("0.01")
+STOP_PAUSE_MS = 5 * DAY_MS  # no new purchase of a coin after its stop was hit; the backtest does the same
+WAIT_FOR_CANDLES_MS = 3_600_000
+SELL_ALL = "SELL_ALL"  # a file in the state folder: the owner wants out of everything
+PROJECT = Path(__file__).resolve().parents[2]
 THROUGH_BPS = Decimal(10)  # a buy may pay this much above the best offer
 log = logging.getLogger(__name__)
 
@@ -66,7 +70,13 @@ class Config(BaseModel):
 
 
 def load_config(path: Path) -> Config:
-    return Config.model_validate(yaml.safe_load(path.read_text("utf-8")))
+    """A relative state folder belongs to the project, wherever the command was started. Otherwise `stop` could miss the running loop."""
+    config = Config.model_validate(yaml.safe_load(path.read_text("utf-8")))
+    return config.model_copy(update={"state_folder": PROJECT / config.state_folder})
+
+
+class AlreadyRunning(RuntimeError):
+    pass
 
 
 @contextmanager
@@ -83,12 +93,15 @@ def only_one(folder: Path) -> Iterator[None]:
                 import fcntl
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
-            raise RuntimeError(f"another runner is already working in {folder}") from None
+            raise AlreadyRunning(f"another runner is already working in {folder}") from None
         yield
 
 
-def open_account(config: Config, market: MarketData, clock: Callable[[], float] = time.time) -> tuple[Store, Broker]:
-    """The mode is fixed here for the life of the process. LIVE fails loudly and never falls back to PAPER or the other way."""
+def open_account(config: Config, market: MarketData, clock: Callable[[], float] = time.time, only_to_sell: bool = False) -> tuple[Store, Broker]:
+    """The mode is fixed here for the life of the process. LIVE fails loudly and never falls back to PAPER or the other way.
+
+    `only_to_sell`: the owner wants out, which needs no valid activation. The caller must have engaged the emergency stop.
+    """
     config.folder.mkdir(parents=True, exist_ok=True)
     if config.mode is Mode.PAPER:
         store = Store(config.folder / "books.db", Mode.PAPER, "main")
@@ -96,7 +109,9 @@ def open_account(config: Config, market: MarketData, clock: Callable[[], float] 
     if config.mode is not Mode.LIVE:
         raise ValueError("RESEARCH has no account; use PAPER or LIVE")
     problems = live.problems(config, clock())
-    if problems:
+    if only_to_sell and not killswitch.is_engaged(config.folder):
+        raise PermissionError("selling without an activation needs the emergency stop")
+    if problems and not only_to_sell:
         raise PermissionError("live trading is locked: " + "; ".join(problems))
     client = RevolutXClient(load_credentials())
     return Store(config.folder / "books.db", Mode.LIVE, "main"), RevolutXBroker(client, allow_orders=True)
@@ -133,21 +148,35 @@ class Runner:
             stored: dict[str, Any] = json.loads(known)
             return stored
         bars = self.bars(close)
-        if "BTC" not in bars.symbols or not np.isfinite(bars.close[-1, bars.symbols.index("BTC")]):
-            raise ValueError("the last daily candle of Bitcoin is missing")
+        missing = [c for k, c in enumerate(bars.symbols) if not np.isfinite(bars.close[-1, k])]
+        if "BTC" not in bars.symbols or "BTC" in missing or (missing and self.desk.now() - close < WAIT_FOR_CANDLES_MS):
+            raise ValueError(f"the last daily candle is missing: {', '.join(missing)}")
         tradable = liquid_universe(bars, len(bars.symbols)) & np.isfinite(bars.close)
-        row = self.build(bars, tradable, **self.config.strategy.params)[-1]
+        row = np.asarray(self.build(bars, tradable, **self.config.strategy.params), dtype=float)[-1]
+        usable = np.isnan(row) | ((row >= 0) & (row <= 1))
+        if row.shape != (len(bars.symbols),) or not usable.all() or np.nansum(row) > 1 + 1e-6:
+            raise ValueError(f"the strategy returned impossible shares: {row}")
         returns = np.diff(np.log(bars.close[-31:]), axis=0)
-        made = {coin: {"share": None if np.isnan(row[k]) else round(float(row[k]), 6), "price": float(bars.close[-1, k]),
-                       "stop_distance": float(np.clip(self.config.stop_days * np.nanstd(returns[:, k], ddof=1), 0.03, 0.30))}
-                for k, coin in enumerate(bars.symbols) if np.isfinite(bars.close[-1, k])}
+        made: dict[str, Any] = {}
+        for k, coin in enumerate(bars.symbols):
+            if coin in missing:
+                made[coin] = {"share": None, "price": None, "stop_distance": None}  # no candle, no opinion: the holding stays
+                continue
+            made[coin] = {"share": None if np.isnan(row[k]) else round(float(row[k]), 6), "price": float(bars.close[-1, k]),
+                          "stop_distance": float(np.clip(self.config.stop_days * np.nanstd(returns[:, k], ddof=1), 0.03, 0.30))}
         self.store.set(key, json.dumps(made))
         self.store.set("last_decision", str(close))
         return made
 
     def prices(self) -> dict[str, Decimal]:
-        """What the holdings would bring now: the best bid."""
-        return {p.symbol: self.market.book(p.symbol).bids[0].price for p in self.store.positions()}
+        """What the holdings would bring now: the best bid. A coin without a usable book is left out, which blocks purchases but no exits."""
+        found = {}
+        for p in self.store.positions():
+            try:
+                found[p.symbol] = self.market.book(p.symbol).bids[0].price
+            except (BrokerError, IndexError) as error:
+                log.warning("no price for %s: %s", p.symbol, error)
+        return found
 
     def _due(self, key: str, now: int) -> bool:
         if now - int(self.store.get(key) or 0) < TRY_EVERY_MS:
@@ -155,36 +184,39 @@ class Runner:
         self.store.set(key, str(now))
         return True
 
-    def trade(self, close: int, wanted: dict[str, Any], prices: dict[str, Decimal]) -> None:
-        now, name = self.desk.now(), self.config.strategy.name
-        equity = self.desk.account(prices).equity
-        changes = []
-        for coin in {p.symbol.split("-")[0] for p in self.store.positions()} | set(wanted):
+    def trade(self, close: int, wanted: dict[str, Any]) -> None:
+        now, name, desk = self.desk.now(), self.config.strategy.name, self.desk
+        # Complete exits need neither prices nor the value of the account. They are repeated until nothing is left.
+        for coin in {p.symbol.split("-")[0] for p in self.store.positions()}:
             symbol, plan = self.symbol(coin), wanted.get(coin)
-            held = self.store.holding(symbol).quantity
-            if plan is not None and plan["share"] is None:
-                continue  # the strategy leaves this coin as it is
-            share = Decimal(str(plan["share"])) if plan else Decimal(0)
-            price = prices.get(symbol) or Decimal(str(plan["price"] if plan else 0))
-            gap = share * equity - held * price
-            if (share == 0 and held > 0) or abs(gap) >= BAND * equity:
-                changes.append((gap, symbol, share, price))
-        for gap, symbol, share, price in sorted(changes):  # sales first: they free the money for purchases
+            if (plan is None or plan["share"] == 0) and desk.sellable(symbol) > 0 and self._due(f"exit:{close}:{symbol}", now):
+                desk.leave(symbol, self.store.holding(symbol).quantity, now, name, "wanted share 0" if plan else "no longer in the configuration")
+        prices = self.prices()
+        equity = desk.account(prices).equity
+        changes = []
+        for coin, plan in wanted.items():
+            if plan["share"]:
+                symbol, share = self.symbol(coin), Decimal(str(plan["share"]))
+                gap = share * equity - self.store.holding(symbol).quantity * (prices.get(symbol) or Decimal(str(plan["price"])))
+                if abs(gap) >= BAND * equity:
+                    changes.append((gap, symbol, share))
+        for gap, symbol, share in sorted(changes):  # sales first: they free the money for purchases
             prefix = f"trade:{close}:{symbol}"
             if self.store.get(prefix + ":done") or not self._due(prefix, now):
                 continue
             if gap < 0:
-                held = self.store.holding(symbol).quantity
-                order = self.desk.leave(symbol, held if share == 0 else -gap / price, now, prices, name, f"wanted share {share:.3f}")
-            elif now - close > TRY_FOR_MS:
+                order = desk.leave(symbol, -gap / prices[symbol], now, name, f"wanted share {share:.3f}")
+            elif now - close > TRY_FOR_MS or self._stopped_out(symbol, now):
                 continue
             else:
-                order = self._buy(symbol, gap, equity, float(wanted[symbol.split("-")[0]]["stop_distance"]), now, prices, f"wanted share {share:.3f}")
+                prices = self.prices()  # the limits must see what the holdings are worth at this moment
+                order = self._buy(symbol, gap, equity, float(wanted[symbol.split("-")[0]]["stop_distance"]), desk.now(), prices, f"wanted share {share:.3f}")
             if order is not None and order.filled > 0:
                 self.store.set(prefix + ":done", "1")
-                prices.update(self.prices())  # the next order needs the value of the new holding
-                if gap > 0:
-                    self.desk.protect(symbol, self.desk.now(), prices)
+                desk.protect(symbol, desk.now())
+
+    def _stopped_out(self, symbol: str, now: int) -> bool:
+        return any(o.intent.strategy == "protect" and o.filled > 0 and now - o.updated_ms < STOP_PAUSE_MS for o in self.store.orders(symbol))
 
     def _buy(self, symbol: str, value: Decimal, equity: Decimal, stop_distance: float, now: int, prices: dict[str, Decimal], reason: str) -> Any:
         rules, book = self.market.rules(symbol), self.market.book(symbol)
@@ -196,31 +228,46 @@ class Runner:
         return self.desk.submit(OrderIntent(self.desk.order_id(self.config.strategy.name, symbol, now, "buy"), symbol, Side.BUY, OrderKind.LIMIT, quantity,
                                             self.config.strategy.name, reason, now, limit_price=price, immediate_or_cancel=True, stop_price=stop), prices)
 
+    def sell_everything(self) -> None:
+        """Carries out the owner's request and repeats it in every cycle until nothing is left."""
+        for p in self.store.positions():
+            if self.desk.sellable(p.symbol) > 0:
+                self.desk.leave(p.symbol, p.quantity, self.desk.now(), "owner", "sell everything", by_owner=True)
+        if not any(self.desk.sellable(p.symbol) > 0 for p in self.store.positions()) and not self.desk.unbooked():
+            (self.config.folder / SELL_ALL).unlink(missing_ok=True)
+
     def cycle(self) -> dict[str, Any]:
-        """One pass. A problem in one step is recorded, and the steps that do not depend on it still run."""
+        """One pass. Every step stands alone: a failure is recorded and the others still run, above all those that protect holdings."""
         problems: list[str] = []
+        desk = self.desk
+
+        def step(what: str, action: Callable[[], Any]) -> Any:
+            try:
+                return action()
+            except Exception as error:  # noqa: BLE001 - also a mistake in a strategy must not end the supervision
+                problems.append(f"{what}: {type(error).__name__}: {error}")
+                log.warning("%s", problems[-1])
+                return None
+
+        def protect() -> None:
+            for p in self.store.positions():
+                step(f"protecting {p.symbol}", lambda symbol=p.symbol: desk.protect(symbol, desk.now()))  # type: ignore[misc]
+
         if self.config.mode is Mode.LIVE and (locked := live.problems(self.config, self.clock())):
             killswitch.engage(self.config.folder, "the live activation is no longer valid: " + "; ".join(locked))
         if isinstance(self.broker, PaperBroker):
-            self.broker.advance()
-        self.desk.sync()
-        view = None
-        try:
-            self.desk.reconcile()
-            prices = self.prices()
-            view = self.desk.measure(prices)
-            for p in self.store.positions():
-                self.desk.protect(p.symbol, self.desk.now(), prices)
-            close = self.desk.now() // DAY_MS * DAY_MS
-            if self.desk.now() - close > 120_000:  # give the exchange two minutes to finish the candle
-                self.trade(close, self.decide(close), prices)
-            self.desk.sync()
-            prices = self.prices()
-            for p in self.store.positions():
-                self.desk.protect(p.symbol, self.desk.now(), prices)
-        except (BrokerError, ValueError, KeyError) as error:
-            problems.append(f"{type(error).__name__}: {error}")
-            log.warning("cycle incomplete: %s", problems[-1])
+            step("paper exchange", self.broker.advance)
+        step("updating orders", desk.sync)
+        step("comparing with the account", desk.reconcile)
+        view = step("measuring the account", lambda: desk.measure(self.prices()))
+        protect()
+        close = desk.now() // DAY_MS * DAY_MS
+        if (self.config.folder / SELL_ALL).exists():
+            step("selling everything", self.sell_everything)
+        elif desk.now() - close > 120_000:  # give the exchange two minutes to finish the candle
+            step("trading", lambda: self.trade(close, self.decide(close)))
+        step("updating orders", desk.sync)
+        protect()
         beat = {"time_ms": self.desk.now(), "mode": self.config.mode.value, "strategy": self.config.strategy.name, "validated": self.config.strategy.validated,
                 "stopped": killswitch.is_engaged(self.config.folder), "problems": problems, "equity": str(view.equity) if view else None}
         self.store.set("heartbeat", json.dumps(beat))

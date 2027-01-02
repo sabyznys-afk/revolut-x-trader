@@ -300,7 +300,8 @@ class RiskGate:
 
         problem = _time_problem(account.time_ms, now_ms, limits)
         sheet.need("account age", not problem, problem or "fresh")
-        sheet.need("reconciled", account.reconciled, str(account.reconciled))
+        if intent.kind is OrderKind.LIMIT:  # a stop only protects, so a difference somewhere else must not prevent it
+            sheet.need("reconciled", account.reconciled, str(account.reconciled))
         problem = _book_problem(book, intent.symbol, now_ms, limits)
         if not sheet.need("order book", not problem, problem or "valid and fresh"):
             return None
