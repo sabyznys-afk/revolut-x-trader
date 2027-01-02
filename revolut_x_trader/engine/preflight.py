@@ -63,7 +63,7 @@ def preflight(dual: "DualPaperEngine") -> dict[str, Any]:
         blockers.append("The paper runner is not running for this database.")
         steps.append("Start it with: dual-paper-daemon --interval 300")
     if any("Reasoning model" in b for b in blockers):
-        steps.append("Start Ollama (ollama serve); it needs about 10 GB of free memory for the 12B model.")
+        steps.append("Open the Ollama app (a bare 'ollama serve' ignores the model folder set in the app); it needs about 10 GB of free memory for the 12B model.")
     warnings: list[str] = []
     if not _recent(db.get_state("browser_worker_last_claim", ""), WORKER_RECENT_MINUTES):
         warnings.append(f"The Antigravity worker has claimed no job in {WORKER_RECENT_MINUTES} minutes.")
